@@ -141,7 +141,7 @@ func TestStartupWarnsWhenNoAdminExists(t *testing.T) {
 
 func TestStartupIsQuietWhenTheAdminExists(t *testing.T) {
 	pool, db := dbtest.Migrated(t)
-	admin, err := auth.NewAdmin("admin", "admin12345")
+	admin, err := auth.NewAdmin("admin", "correct horse")
 	if err != nil {
 		t.Fatal(err)
 	}

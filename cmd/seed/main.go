@@ -16,13 +16,15 @@ import (
 	"github.com/yeremi777/fund-storage/internal/database"
 )
 
+type runner func(ctx context.Context, pool *pgxpool.Pool) (string, error)
+
 type seed struct {
-	name string
-	run  func(ctx context.Context, pool *pgxpool.Pool) (string, error)
+	name    string
+	prepare func(lookup func(string) (string, bool)) (runner, error)
 }
 
 var seeds = []seed{
-	{"admin", seedAdmin},
+	{"admin", prepareAdmin},
 }
 
 func main() {
@@ -71,6 +73,10 @@ func run(lookup func(string) (string, bool), names []string) error {
 	if err != nil {
 		return err
 	}
+	runners, err := prepareAll(selected, lookup)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	pool, err := database.Open(ctx, db.DSN())
@@ -81,14 +87,25 @@ func run(lookup func(string) (string, bool), names []string) error {
 	if err := database.CheckPoolMigrations(ctx, pool); err != nil {
 		return err
 	}
-	for _, s := range selected {
-		result, err := s.run(ctx, pool)
+	for i, s := range selected {
+		result, err := runners[i](ctx, pool)
 		if err != nil {
 			return fmt.Errorf("seed %s: %w", s.name, err)
 		}
 		slog.Info("seeded", "seed", s.name, "result", result)
 	}
 	return nil
+}
+
+func prepareAll(selected []seed, lookup func(string) (string, bool)) ([]runner, error) {
+	runners := make([]runner, len(selected))
+	for i, s := range selected {
+		var err error
+		if runners[i], err = s.prepare(lookup); err != nil {
+			return nil, fmt.Errorf("seed %s: %w", s.name, err)
+		}
+	}
+	return runners, nil
 }
 
 func selectSeeds(names []string) ([]seed, error) {
