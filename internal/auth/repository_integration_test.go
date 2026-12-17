@@ -1,0 +1,339 @@
+//go:build integration
+
+package auth
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yeremi777/fund-storage/internal/database/dbtest"
+)
+
+func newRepository(t *testing.T) (Repository, context.Context) {
+	t.Helper()
+	pool, _ := dbtest.Migrated(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	return NewRepository(pool), ctx
+}
+
+func digestOf(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+
+func TestRegistrationLifecycle(t *testing.T) {
+	r, ctx := newRepository(t)
+	first, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"})
+	if err != nil || first.Status != StatusPending || first.Role != RoleMember || first.JoinedPeriod != nil {
+		t.Fatalf("first = %+v, error = %v", first, err)
+	}
+	if _, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Other"}); !errors.Is(err, ErrUsernameTaken) {
+		t.Fatalf("duplicate error = %v", err)
+	}
+	second, err := r.CreatePending(ctx, NewUser{Username: "budi", PasswordHash: "hash", Name: "Budi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, "UPDATE users SET created_at = now() + interval '1 minute' WHERE id = $1", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := r.Pending(ctx)
+	if err != nil || len(pending) != 2 || pending[0].ID != second.ID || pending[1].ID != first.ID {
+		t.Fatalf("pending = %+v, error = %v", pending, err)
+	}
+	approved, err := r.Approve(ctx, first.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil || approved.Status != StatusActive || approved.JoinedPeriod == nil || *approved.JoinedPeriod != "2026-11" {
+		t.Fatalf("approved = %+v, error = %v", approved, err)
+	}
+	if _, err := r.Approve(ctx, first.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("second approval error = %v", err)
+	}
+	if err := r.Reject(ctx, first.ID); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("reject of active error = %v", err)
+	}
+	if err := r.Reject(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reject(ctx, second.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second rejection error = %v", err)
+	}
+	if _, err := r.Approve(ctx, "00000000-0000-4000-8000-0000000000ff", time.Now()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown approval error = %v", err)
+	}
+	if _, err := r.CreatePending(ctx, NewUser{Username: "budi", PasswordHash: "hash", Name: "Budi"}); err != nil {
+		t.Fatalf("rejected username was not freed: %v", err)
+	}
+}
+
+func TestConcurrentReviewsProduceOneOutcome(t *testing.T) {
+	r, ctx := newRepository(t)
+	pending, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var succeeded, notPending, notFound atomic.Int32
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var err error
+			if i%2 == 0 {
+				_, err = r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+			} else {
+				err = r.Reject(ctx, pending.ID)
+			}
+			switch {
+			case err == nil:
+				succeeded.Add(1)
+			case errors.Is(err, ErrNotPending):
+				notPending.Add(1)
+			case errors.Is(err, ErrNotFound):
+				notFound.Add(1)
+			default:
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if succeeded.Load() != 1 || succeeded.Load()+notPending.Load()+notFound.Load() != 20 {
+		t.Fatalf("succeeded = %d, not pending = %d, not found = %d", succeeded.Load(), notPending.Load(), notFound.Load())
+	}
+}
+
+func TestSessions(t *testing.T) {
+	r, ctx := newRepository(t)
+	pending, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "old-hash", Name: "Andi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	credential, err := r.Credentials(ctx, "andi")
+	if err != nil || credential.User.ID != pending.ID || credential.PasswordHash != "old-hash" || credential.User.Status != StatusActive {
+		t.Fatalf("credential = %+v, error = %v", credential, err)
+	}
+	if _, err := r.Credentials(ctx, "ghost"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown credential error = %v", err)
+	}
+	future := time.Now().Add(time.Hour)
+	for _, b := range []byte{1, 2} {
+		if err := r.CreateSession(ctx, pending.ID, digestOf(b), future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user, err := r.SessionUser(ctx, pending.ID, digestOf(1))
+	if err != nil || user.Username != "andi" || user.JoinedPeriod == nil || *user.JoinedPeriod != "2026-12" {
+		t.Fatalf("user = %+v, error = %v", user, err)
+	}
+	if _, err := r.SessionUser(ctx, "00000000-0000-4000-8000-0000000000ff", digestOf(1)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other user's session error = %v", err)
+	}
+	if _, err := r.SessionUser(ctx, pending.ID, digestOf(9)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown session error = %v", err)
+	}
+	if err := r.ChangePassword(ctx, pending.ID, digestOf(1), "new-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if hash, err := r.PasswordHash(ctx, pending.ID); err != nil || hash != "new-hash" {
+		t.Fatalf("hash = %q, error = %v", hash, err)
+	}
+	if _, err := r.SessionUser(ctx, pending.ID, digestOf(1)); err != nil {
+		t.Fatalf("presenting session was revoked: %v", err)
+	}
+	if _, err := r.SessionUser(ctx, pending.ID, digestOf(2)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other session was kept: %v", err)
+	}
+	if err := r.RevokeSession(ctx, pending.ID, digestOf(1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SessionUser(ctx, pending.ID, digestOf(1)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revoked session was kept: %v", err)
+	}
+	if err := r.CreateSession(ctx, pending.ID, digestOf(3), time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SessionUser(ctx, pending.ID, digestOf(3)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired session was kept: %v", err)
+	}
+	if err := r.CreateSession(ctx, pending.ID, digestOf(4), future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, "UPDATE users SET status = 'inactive' WHERE id = $1", pending.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SessionUser(ctx, pending.ID, digestOf(4)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session of an inactive user was kept: %v", err)
+	}
+}
+
+func TestUsernameLockout(t *testing.T) {
+	r, ctx := newRepository(t)
+	ip := digestOf(7)
+	for i, want := range []int{4, 3, 2, 1, 0} {
+		attempt, err := r.ReserveAttempt(ctx, "andi", ip)
+		if err != nil || attempt.Remaining != want {
+			t.Fatalf("attempt %d = %+v, error = %v", i+1, attempt, err)
+		}
+	}
+	_, err := r.ReserveAttempt(ctx, "andi", ip)
+	locked, ok := errors.AsType[*LockedError](err)
+	if !ok || locked.RetryAfter <= 14*time.Minute || locked.RetryAfter > 15*time.Minute {
+		t.Fatalf("sixth attempt error = %v", err)
+	}
+	if _, err := r.ReserveAttempt(ctx, "budi", ip); err != nil {
+		t.Fatalf("another username was locked: %v", err)
+	}
+	if _, err := r.pool.Exec(ctx, "UPDATE user_login_attempts SET created_at = now() - interval '14 minutes' WHERE id = (SELECT min(id) FROM user_login_attempts WHERE username = 'andi')"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.ReserveAttempt(ctx, "andi", ip)
+	locked, ok = errors.AsType[*LockedError](err)
+	if !ok || locked.RetryAfter <= 0 || locked.RetryAfter > 2*time.Minute {
+		t.Fatalf("attempt with an old failure error = %v", err)
+	}
+	var recorded int
+	if err := r.pool.QueryRow(ctx, "SELECT count(*) FROM user_login_attempts WHERE username = 'andi'").Scan(&recorded); err != nil || recorded != 5 {
+		t.Fatalf("recorded = %d, error = %v", recorded, err)
+	}
+	if _, err := r.pool.Exec(ctx, "UPDATE user_login_attempts SET created_at = now() - interval '16 minutes' WHERE username = 'andi'"); err != nil {
+		t.Fatal(err)
+	}
+	if attempt, err := r.ReserveAttempt(ctx, "andi", ip); err != nil || attempt.Remaining != 4 {
+		t.Fatalf("attempt after the window = %+v, error = %v", attempt, err)
+	}
+}
+
+func TestSuccessResetsOnlyTheUsernameCount(t *testing.T) {
+	r, ctx := newRepository(t)
+	ip := digestOf(7)
+	for range 4 {
+		if _, err := r.ReserveAttempt(ctx, "andi", ip); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempt, err := r.ReserveAttempt(ctx, "andi", ip)
+	if err != nil || attempt.Remaining != 0 {
+		t.Fatalf("fifth attempt = %+v, error = %v", attempt, err)
+	}
+	if err := r.ConfirmAttempt(ctx, attempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := r.ReserveAttempt(ctx, "andi", ip)
+	if err != nil || next.Remaining != 4 {
+		t.Fatalf("attempt after success = %+v, error = %v", next, err)
+	}
+	var failures int
+	if err := r.pool.QueryRow(ctx, "SELECT count(*) FROM user_login_attempts WHERE ip_hash = $1 AND NOT success", ip).Scan(&failures); err != nil || failures != 5 {
+		t.Fatalf("ip failures = %d, error = %v", failures, err)
+	}
+}
+
+func TestIPLockout(t *testing.T) {
+	r, ctx := newRepository(t)
+	ip := digestOf(7)
+	names := []string{"a01", "a02", "a03", "a04", "a05", "a06", "a07", "a08", "a09", "a10", "a11", "a12", "a13", "a14", "a15", "a16", "a17", "a18", "a19", "a20"}
+	for _, name := range names {
+		if _, err := r.ReserveAttempt(ctx, name, ip); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	_, err := r.ReserveAttempt(ctx, "fresh", ip)
+	locked, ok := errors.AsType[*LockedError](err)
+	if !ok || locked.RetryAfter <= 14*time.Minute || locked.RetryAfter > 15*time.Minute {
+		t.Fatalf("twenty-first attempt error = %v", err)
+	}
+	if _, err := r.ReserveAttempt(ctx, "fresh", digestOf(8)); err != nil {
+		t.Fatalf("another IP was locked: %v", err)
+	}
+	if _, err := r.pool.Exec(ctx, "UPDATE user_login_attempts SET created_at = now() - interval '16 minutes' WHERE ip_hash = $1", ip); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ReserveAttempt(ctx, "fresh", ip); err != nil {
+		t.Fatalf("IP stayed locked after the window: %v", err)
+	}
+}
+
+func TestConcurrentWrongPasswordsRecordFiveFailures(t *testing.T) {
+	r, ctx := newRepository(t)
+	var wg sync.WaitGroup
+	var reserved, locked atomic.Int32
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := r.ReserveAttempt(ctx, "andi", digestOf(7))
+			if _, ok := errors.AsType[*LockedError](err); ok {
+				locked.Add(1)
+			} else if err == nil {
+				reserved.Add(1)
+			} else {
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	var recorded int
+	if err := r.pool.QueryRow(ctx, "SELECT count(*) FROM user_login_attempts WHERE username = 'andi'").Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if reserved.Load() != 5 || locked.Load() != 15 || recorded != 5 {
+		t.Fatalf("reserved = %d, locked = %d, recorded = %d", reserved.Load(), locked.Load(), recorded)
+	}
+}
+
+func TestSeedAdmin(t *testing.T) {
+	r, ctx := newRepository(t)
+	admin := NewUser{Username: "admin", PasswordHash: "hash", Name: "Admin"}
+	if created, err := r.SeedAdmin(ctx, admin); err != nil || !created {
+		t.Fatalf("first seed = %v, error = %v", created, err)
+	}
+	if created, err := r.SeedAdmin(ctx, NewUser{Username: "boss", PasswordHash: "hash", Name: "Admin"}); err != nil || created {
+		t.Fatalf("second seed = %v, error = %v", created, err)
+	}
+	var admins int
+	if err := r.pool.QueryRow(ctx, "SELECT count(*) FROM users WHERE role = 'admin'").Scan(&admins); err != nil || admins != 1 {
+		t.Fatalf("admins = %d, error = %v", admins, err)
+	}
+	credential, err := r.Credentials(ctx, "admin")
+	if err != nil || credential.User.Role != RoleAdmin || credential.User.Status != StatusActive || credential.User.JoinedPeriod != nil {
+		t.Fatalf("credential = %+v, error = %v", credential, err)
+	}
+}
+
+func TestConcurrentSeedsCreateOneAdmin(t *testing.T) {
+	r, ctx := newRepository(t)
+	var wg sync.WaitGroup
+	var created atomic.Int32
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := r.SeedAdmin(ctx, NewUser{Username: "admin", PasswordHash: "hash", Name: "Admin"})
+			if err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+			if ok {
+				created.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if created.Load() != 1 {
+		t.Fatalf("created = %d", created.Load())
+	}
+}
+
+func TestSeedAdminRefusesAUsernameUsedByAMember(t *testing.T) {
+	r, ctx := newRepository(t)
+	if _, err := r.CreatePending(ctx, NewUser{Username: "admin", PasswordHash: "hash", Name: "Someone"}); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := r.SeedAdmin(ctx, NewUser{Username: "admin", PasswordHash: "hash", Name: "Admin"}); !errors.Is(err, ErrUsernameTaken) || created {
+		t.Fatalf("seed = %v, error = %v", created, err)
+	}
+}

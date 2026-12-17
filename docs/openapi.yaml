@@ -1,0 +1,539 @@
+openapi: 3.1.0
+info:
+  title: Fund Storage API
+  version: 0.1.0
+  description: Shared savings ledger backend.
+security: []
+tags:
+  - name: root
+    description: Service greeting.
+  - name: health
+    description: Service and database status.
+  - name: auth
+    description: Registration, sign-in, sign-out and password change with username and password.
+  - name: user
+    description: The signed-in user was returned.
+  - name: registrations
+    description: Admin review of pending registrations.
+paths:
+  /:
+    get:
+      tags: [root]
+      summary: Greet.
+      description: A plain text greeting is returned.
+      responses:
+        '200':
+          description: The greeting was returned.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: Hello World
+  /healthz:
+    get:
+      tags: [health]
+      summary: Check database availability.
+      responses:
+        '200':
+          description: The database was reachable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+        '503':
+          description: The database was unreachable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: unavailable
+  /api/v1/auth/register:
+    post:
+      tags: [auth]
+      summary: Register a member.
+      description: A pending registration is created for admin approval. The username is trimmed and lowercased, and no session is created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Registration'
+            example:
+              username: andi.p
+              password: correct horse
+              name: Andi Putra
+      responses:
+        '201':
+          description: The registration was created and is pending approval.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+              example:
+                user:
+                  id: 6f1c2f6e-3b53-4a39-9a55-0f0d8a4a8d11
+                  username: andi.p
+                  name: Andi Putra
+                  role: member
+                  status: pending
+                  joined_period: null
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '409':
+          description: The username was already registered.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: USERNAME_TAKEN
+                  message: Username is already registered.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Sign in.
+      description: A new session is started that is independent of the user's other sessions. A username is locked for 15 minutes after 5 failed sign-ins, and an IP after 20.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignInRequest'
+            example:
+              username: andi.p
+              password: correct horse
+      responses:
+        '200':
+          description: The session was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignIn'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          description: The username or password was rejected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: Username or password is incorrect.
+                  details:
+                    remaining: 4
+        '403':
+          description: Sign-in was refused because the registration is pending or the user is inactive.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                pending:
+                  value:
+                    error:
+                      code: ACCOUNT_PENDING
+                      message: Registration is waiting for admin approval.
+                inactive:
+                  value:
+                    error:
+                      code: ACCOUNT_INACTIVE
+                      message: User is inactive.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          description: Sign-in was refused because the username or IP is locked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: LOCKED
+                  message: Sign-in is locked after too many failed attempts.
+                  details:
+                    retry_after: 600
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: Sign out.
+      description: The presenting session is ended, and other sessions of the user are left valid.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      responses:
+        '204':
+          description: The session was ended.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/auth/password:
+    post:
+      tags: [auth]
+      summary: Change password.
+      description: The password is replaced and all other sessions of the user are ended.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChange'
+            example:
+              current_password: correct horse
+              new_password: battery staple
+      responses:
+        '204':
+          description: The password was changed.
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          description: The current password was rejected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: WRONG_PASSWORD
+                  message: Current password is incorrect.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/me:
+    get:
+      tags: [user]
+      summary: Current user.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      responses:
+        '200':
+          description: The signed-in user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/registrations:
+    get:
+      tags: [registrations]
+      summary: List pending registrations.
+      description: Pending registrations are returned oldest first, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      responses:
+        '200':
+          description: The pending registrations were returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/registrations/{id}/approve:
+    post:
+      tags: [registrations]
+      summary: Approve a registration.
+      description: A pending registration is made an active member, with the joining month defaulting to the current month in Asia/Jakarta. The month must be between 2000-01 and the current month, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/RegistrationId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Approval'
+            example:
+              joined_period: '2026-12'
+      responses:
+        '200':
+          description: The registration was approved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/RegistrationNotFound'
+        '409':
+          $ref: '#/components/responses/NotPending'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/registrations/{id}/reject:
+    post:
+      tags: [registrations]
+      summary: Reject a registration.
+      description: A pending registration is deleted and its username is released, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/RegistrationId'
+      responses:
+        '204':
+          description: The registration was deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/RegistrationNotFound'
+        '409':
+          $ref: '#/components/responses/NotPending'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: The access_token returned by sign-in.
+    sessionHash:
+      type: apiKey
+      in: header
+      name: x-session-hash
+      description: The session_hash returned by sign-in.
+  parameters:
+    RegistrationId:
+      name: id
+      in: path
+      required: true
+      description: The registration ID.
+      schema:
+        type: string
+        format: uuid
+  responses:
+    MalformedJSON:
+      description: The body was not valid JSON, had unknown fields or had trailing data.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: MALFORMED_JSON
+              message: Request body is not valid JSON for this operation.
+    PayloadTooLarge:
+      description: The body exceeded 1 MiB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: PAYLOAD_TOO_LARGE
+              message: Request body exceeds 1 MiB.
+    ValidationFailed:
+      description: A field was invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: VALIDATION_FAILED
+              message: A field is invalid.
+    Unauthenticated:
+      description: The bearer token or session was missing, invalid, expired or revoked.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: UNAUTHENTICATED
+              message: Valid bearer token and x-session-hash are required.
+    Forbidden:
+      description: The signed-in user was not the admin.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: FORBIDDEN
+              message: Admin access is required.
+    RegistrationNotFound:
+      description: The registration was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_FOUND
+              message: Registration was not found.
+    NotPending:
+      description: The registration was already reviewed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_PENDING
+              message: Registration is not pending.
+    InternalError:
+      description: The request failed unexpectedly.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: Internal server error.
+  schemas:
+    Registration:
+      type: object
+      additionalProperties: false
+      required: [username, password, name]
+      properties:
+        username:
+          type: string
+          description: 3 to 30 characters of a-z, 0-9, underscore or dot, after trimming and lowercasing.
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+    SignInRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+    PasswordChange:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 128
+    Approval:
+      type: object
+      additionalProperties: false
+      properties:
+        joined_period:
+          type: [string, 'null']
+          pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'
+          description: The first month the member owes dues, as YYYY-MM.
+    User:
+      type: object
+      required: [id, username, name, role, status, joined_period]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+          enum: [admin, member]
+        status:
+          type: string
+          enum: [pending, active, inactive]
+        joined_period:
+          type: [string, 'null']
+          description: The first month the member owes dues, as YYYY-MM. Null for the admin and pending registrations.
+    UserResponse:
+      type: object
+      required: [user]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+    SignIn:
+      type: object
+      required: [access_token, session_hash, expires_at, user]
+      properties:
+        access_token:
+          type: string
+          description: HS256 JWT for the Authorization bearer header.
+        session_hash:
+          type: string
+          description: Session identifier for the x-session-hash header.
+        expires_at:
+          type: string
+          format: date-time
+          description: When the token and session expire, 7 days after sign-in.
+        user:
+          $ref: '#/components/schemas/User'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+              description: Structured context, such as remaining tries or retry_after seconds.
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]

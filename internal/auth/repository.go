@@ -1,0 +1,213 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	usernameFailureLimit = 5
+	ipFailureLimit       = 20
+	failureWindow        = 15 * time.Minute
+
+	userColumns = "u.id, u.username, u.name, u.role, u.status, to_char(u.joined_period, 'YYYY-MM')"
+)
+
+type Repository struct{ pool *pgxpool.Pool }
+
+func NewRepository(pool *pgxpool.Pool) Repository { return Repository{pool: pool} }
+
+func scanUser(row pgx.Row, extra ...any) (User, error) {
+	var u User
+	err := row.Scan(append([]any{&u.ID, &u.Username, &u.Name, &u.Role, &u.Status, &u.JoinedPeriod}, extra...)...)
+	return u, err
+}
+
+func (r Repository) CreatePending(ctx context.Context, user NewUser) (User, error) {
+	u, err := scanUser(r.pool.QueryRow(ctx, `INSERT INTO users AS u (username, password_hash, role, name, status)
+		VALUES ($1, $2, 'member', $3, 'pending') RETURNING `+userColumns, user.Username, user.PasswordHash, user.Name))
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23505" {
+		return User{}, ErrUsernameTaken
+	}
+	return u, err
+}
+
+// A failed attempt is recorded under per-username and per-IP locks, so concurrent guesses cannot exceed the limits.
+func (r Repository) ReserveAttempt(ctx context.Context, username string, ipHash []byte) (Attempt, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return Attempt{}, err
+	}
+	defer tx.Rollback(ctx)
+	for _, key := range []string{fmt.Sprintf("login:user:%s", username), fmt.Sprintf("login:ip:%x", ipHash)} {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key); err != nil {
+			return Attempt{}, err
+		}
+	}
+	window := failureWindow.Seconds()
+	var userFailures, userRetry, ipFailures, ipRetry int
+	err = tx.QueryRow(ctx, `SELECT count(*), COALESCE(ceil(extract(epoch FROM min(created_at) + make_interval(secs => $2) - now())), 0)::bigint
+		FROM user_login_attempts
+		WHERE username = $1 AND NOT success AND created_at > now() - make_interval(secs => $2)
+			AND created_at > COALESCE((SELECT max(created_at) FROM user_login_attempts WHERE username = $1 AND success), '-infinity')`,
+		username, window).Scan(&userFailures, &userRetry)
+	if err != nil {
+		return Attempt{}, err
+	}
+	err = tx.QueryRow(ctx, `SELECT count(*), COALESCE(ceil(extract(epoch FROM min(created_at) + make_interval(secs => $2) - now())), 0)::bigint
+		FROM user_login_attempts
+		WHERE ip_hash = $1 AND NOT success AND created_at > now() - make_interval(secs => $2)`,
+		ipHash, window).Scan(&ipFailures, &ipRetry)
+	if err != nil {
+		return Attempt{}, err
+	}
+	var retryAfter int
+	if userFailures >= usernameFailureLimit {
+		retryAfter = userRetry
+	}
+	if ipFailures >= ipFailureLimit {
+		retryAfter = max(retryAfter, ipRetry)
+	}
+	if retryAfter > 0 {
+		return Attempt{}, &LockedError{RetryAfter: time.Duration(retryAfter) * time.Second}
+	}
+	var id int64
+	if err := tx.QueryRow(ctx, "INSERT INTO user_login_attempts (username, ip_hash, success) VALUES ($1, $2, false) RETURNING id", username, ipHash).Scan(&id); err != nil {
+		return Attempt{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Attempt{}, err
+	}
+	return Attempt{ID: id, Remaining: max(0, usernameFailureLimit-userFailures-1)}, nil
+}
+
+func (r Repository) ConfirmAttempt(ctx context.Context, id int64) error {
+	_, err := r.pool.Exec(ctx, "UPDATE user_login_attempts SET success = true WHERE id = $1", id)
+	return err
+}
+
+func (r Repository) Credentials(ctx context.Context, username string) (Credential, error) {
+	var hash string
+	u, err := scanUser(r.pool.QueryRow(ctx, "SELECT "+userColumns+", u.password_hash FROM users u WHERE u.username = $1", username), &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Credential{}, ErrNotFound
+	}
+	return Credential{User: u, PasswordHash: hash}, err
+}
+
+func (r Repository) CreateSession(ctx context.Context, userID string, digest []byte, expiresAt time.Time) error {
+	_, err := r.pool.Exec(ctx, "INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)", userID, digest, expiresAt)
+	return err
+}
+
+func (r Repository) SessionUser(ctx context.Context, userID string, digest []byte) (User, error) {
+	u, err := scanUser(r.pool.QueryRow(ctx, `SELECT `+userColumns+` FROM user_sessions s JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = $1 AND s.user_id = $2 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.status = 'active'`, digest, userID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	return u, err
+}
+
+func (r Repository) RevokeSession(ctx context.Context, userID string, digest []byte) error {
+	_, err := r.pool.Exec(ctx, "UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1 AND user_id = $2 AND revoked_at IS NULL", digest, userID)
+	return err
+}
+
+func (r Repository) PasswordHash(ctx context.Context, userID string) (string, error) {
+	var hash string
+	err := r.pool.QueryRow(ctx, "SELECT password_hash FROM users WHERE id = $1", userID).Scan(&hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return hash, err
+}
+
+func (r Repository) ChangePassword(ctx context.Context, userID string, keep []byte, passwordHash string) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "UPDATE users SET password_hash = $2 WHERE id = $1", userID, passwordHash); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND token_hash <> $2 AND revoked_at IS NULL", userID, keep); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (r Repository) Pending(ctx context.Context) ([]User, error) {
+	rows, err := r.pool.Query(ctx, "SELECT "+userColumns+" FROM users u WHERE u.status = 'pending' ORDER BY u.created_at, u.id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var users []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		users = append(users, u)
+	}
+	return users, rows.Err()
+}
+
+func (r Repository) Approve(ctx context.Context, id string, period time.Time) (User, error) {
+	u, err := scanUser(r.pool.QueryRow(ctx, `UPDATE users u SET status = 'active', joined_period = $2
+		WHERE u.id = $1 AND u.status = 'pending' RETURNING `+userColumns, id, period))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, r.missingOrReviewed(ctx, id)
+	}
+	return u, err
+}
+
+func (r Repository) Reject(ctx context.Context, id string) error {
+	tag, err := r.pool.Exec(ctx, "DELETE FROM users WHERE id = $1 AND status = 'pending'", id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return r.missingOrReviewed(ctx, id)
+	}
+	return nil
+}
+
+func (r Repository) missingOrReviewed(ctx context.Context, id string) error {
+	var exists bool
+	if err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)", id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return ErrNotPending
+}
+
+// The single admin is created, and false is reported when one already exists.
+func (r Repository) SeedAdmin(ctx context.Context, user NewUser) (bool, error) {
+	tag, err := r.pool.Exec(ctx, `INSERT INTO users (username, password_hash, role, name, status)
+		VALUES ($1, $2, 'admin', $3, 'active') ON CONFLICT DO NOTHING`, user.Username, user.PasswordHash, user.Name)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 1 {
+		return true, nil
+	}
+	var exists bool
+	if err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin')").Scan(&exists); err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, ErrUsernameTaken
+	}
+	return false, nil
+}
