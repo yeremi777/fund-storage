@@ -12,7 +12,7 @@ tags:
   - name: auth
     description: Registration, sign-in, sign-out and password change with username and password.
   - name: user
-    description: The signed-in user was returned.
+    description: The signed-in user.
   - name: registrations
     description: Admin review of pending registrations.
 paths:
@@ -153,17 +153,7 @@ paths:
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
-          description: Sign-in was refused because the username or IP is locked.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
-              example:
-                error:
-                  code: LOCKED
-                  message: Sign-in is locked after too many failed attempts.
-                  details:
-                    retry_after: 600
+          $ref: '#/components/responses/Locked'
         '500':
           $ref: '#/components/responses/InternalError'
   /api/v1/auth/logout:
@@ -185,7 +175,7 @@ paths:
     post:
       tags: [auth]
       summary: Change password.
-      description: The password is replaced and all other sessions of the user are ended.
+      description: The password is replaced and all other sessions of the user are ended. A wrong current password counts toward the sign-in lockout.
       security:
         - bearerAuth: []
           sessionHash: []
@@ -215,10 +205,14 @@ paths:
                 error:
                   code: WRONG_PASSWORD
                   message: Current password is incorrect.
+                  details:
+                    remaining: 4
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/Locked'
         '500':
           $ref: '#/components/responses/InternalError'
   /api/v1/me:
@@ -230,7 +224,7 @@ paths:
           sessionHash: []
       responses:
         '200':
-          description: The signed-in user.
+          description: The signed-in user was returned.
           content:
             application/json:
               schema:
@@ -418,6 +412,18 @@ components:
             error:
               code: NOT_PENDING
               message: Registration is not pending.
+    Locked:
+      description: The request was refused because the username or IP is locked.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: LOCKED
+              message: Access is locked after too many failed attempts.
+              details:
+                retry_after: 600
     InternalError:
       description: The request failed unexpectedly.
       content:

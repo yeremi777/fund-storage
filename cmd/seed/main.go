@@ -2,33 +2,72 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
-	"github.com/yeremi777/fund-storage/internal/auth"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yeremi777/fund-storage/internal/config"
 	"github.com/yeremi777/fund-storage/internal/database"
 )
 
-const (
-	adminUsername = "admin"
-	adminPassword = "admin12345"
-)
+type seed struct {
+	name string
+	run  func(ctx context.Context, pool *pgxpool.Pool) (string, error)
+}
+
+var seeds = []seed{
+	{"admin", seedAdmin},
+}
 
 func main() {
-	if err := run(os.LookupEnv); err != nil {
+	names, err := parseNames(os.Args[1:])
+	if err == nil {
+		err = run(os.LookupEnv, names)
+	}
+	if err != nil {
 		slog.Error("seed failed", "reason", err)
 		os.Exit(1)
 	}
 }
 
-func run(lookup func(string) (string, bool)) error {
-	db, err := config.LoadDatabase(lookup)
+type nameList []string
+
+func (n *nameList) String() string { return strings.Join(*n, ",") }
+
+func (n *nameList) Set(value string) error {
+	if value == "" {
+		return errors.New("--name needs a seed name")
+	}
+	*n = append(*n, value)
+	return nil
+}
+
+func parseNames(args []string) ([]string, error) {
+	var names nameList
+	flags := flag.NewFlagSet("seed", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.Var(&names, "name", "seed to run, repeatable, all seeds when absent")
+	if err := flags.Parse(args); err != nil {
+		return nil, fmt.Errorf("%w, use --name <seed>", err)
+	}
+	if flags.NArg() > 0 {
+		return nil, fmt.Errorf("unexpected argument %q, use --name <seed>", flags.Arg(0))
+	}
+	return names, nil
+}
+
+func run(lookup func(string) (string, bool), names []string) error {
+	selected, err := selectSeeds(names)
 	if err != nil {
 		return err
 	}
-	admin, err := auth.NewAdmin(adminUsername, adminPassword)
+	db, err := config.LoadDatabase(lookup)
 	if err != nil {
 		return err
 	}
@@ -42,10 +81,48 @@ func run(lookup func(string) (string, bool)) error {
 	if err := database.CheckPoolMigrations(ctx, pool); err != nil {
 		return err
 	}
-	created, err := auth.NewRepository(pool).SeedAdmin(ctx, admin)
-	if err != nil {
-		return err
+	for _, s := range selected {
+		result, err := s.run(ctx, pool)
+		if err != nil {
+			return fmt.Errorf("seed %s: %w", s.name, err)
+		}
+		slog.Info("seeded", "seed", s.name, "result", result)
 	}
-	slog.Info("admin seeded", "username", admin.Username, "created", created)
 	return nil
+}
+
+func selectSeeds(names []string) ([]seed, error) {
+	if len(names) == 0 {
+		return seeds, nil
+	}
+	var selected []seed
+	requested := map[string]bool{}
+	for _, name := range names {
+		i := indexOf(name)
+		if i < 0 {
+			return nil, fmt.Errorf("unknown seed %q, available: %s", name, strings.Join(seedNames(), ", "))
+		}
+		if !requested[name] {
+			requested[name] = true
+			selected = append(selected, seeds[i])
+		}
+	}
+	return selected, nil
+}
+
+func indexOf(name string) int {
+	for i, s := range seeds {
+		if s.name == name {
+			return i
+		}
+	}
+	return -1
+}
+
+func seedNames() []string {
+	names := make([]string, len(seeds))
+	for i, s := range seeds {
+		names[i] = s.name
+	}
+	return names
 }

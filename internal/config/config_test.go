@@ -110,7 +110,7 @@ func TestJWTSecret(t *testing.T) {
 		valid bool
 	}{
 		{"valid", ptr(secret), true},
-		{"plain string", ptr("fund-for-ourselves"), true},
+		{"plain string", ptr("not-a-real-secret"), true},
 		{"one character", ptr("x"), true},
 		{"absent", nil, false},
 		{"empty", ptr(""), false},

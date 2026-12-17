@@ -11,7 +11,8 @@ api: db-env
 	go run ./cmd/api
 
 seed: db-env
-	go run ./cmd/seed
+	$(if $(findstring command line,$(origin name)),$(if $(name),,$(error name is empty; use name=<seed>)))
+	go run ./cmd/seed $(foreach n,$(name),--name $(n))
 
 test:
 	go test ./...

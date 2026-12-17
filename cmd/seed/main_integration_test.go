@@ -15,8 +15,8 @@ import (
 func TestRunSeedsTheAdminOnce(t *testing.T) {
 	pool, db := dbtest.Migrated(t)
 	lookup := lookupFrom(map[string]string{"DB_HOST": db.Host, "DB_PORT": strconv.Itoa(db.Port), "DB_NAME": db.Name, "DB_USERNAME": db.User, "DB_PASSWORD": db.Password, "DB_SSLMODE": db.SSLMode})
-	for i := range 2 {
-		if err := run(lookup); err != nil {
+	for i, names := range [][]string{nil, {"admin"}} {
+		if err := run(lookup, names); err != nil {
 			t.Fatalf("run %d: %v", i+1, err)
 		}
 	}
@@ -32,10 +32,21 @@ func TestRunSeedsTheAdminOnce(t *testing.T) {
 	}
 }
 
+func TestAdminSeedReportsWhatItDid(t *testing.T) {
+	pool, _ := dbtest.Migrated(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, want := range []string{"admin created", "admin already exists"} {
+		if got, err := seedAdmin(ctx, pool); err != nil || got != want {
+			t.Fatalf("seedAdmin = %q, error = %v, want %q", got, err, want)
+		}
+	}
+}
+
 func TestRunRefusesAPendingMigration(t *testing.T) {
 	_, db := dbtest.Create(t)
 	lookup := lookupFrom(map[string]string{"DB_HOST": db.Host, "DB_PORT": strconv.Itoa(db.Port), "DB_NAME": db.Name, "DB_USERNAME": db.User, "DB_PASSWORD": db.Password, "DB_SSLMODE": db.SSLMode})
-	if err := run(lookup); err == nil {
+	if err := run(lookup, nil); err == nil {
 		t.Fatal("seed ran against a database without migrations")
 	}
 }

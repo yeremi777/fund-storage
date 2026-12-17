@@ -90,7 +90,7 @@ func CheckPoolMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 	return CheckMigrations(ctx, poolQuery{pool}, expected)
 }
 
-// The applied Goose versions must equal the expected set.
+// The applied Goose versions are compared with the expected set.
 func CheckMigrations(ctx context.Context, q Querier, expected map[int64]struct{}) error {
 	applied, err := appliedVersions(ctx, q)
 	if err != nil {

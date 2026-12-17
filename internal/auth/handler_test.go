@@ -54,6 +54,7 @@ type fakeStore struct {
 	reserved    []reservation
 	confirmed   []int64
 	credentials int
+	hashLookups int
 }
 
 func newFakeStore() *fakeStore {
@@ -134,6 +135,7 @@ func (f *fakeStore) RevokeSession(_ context.Context, userID string, digest []byt
 }
 
 func (f *fakeStore) PasswordHash(_ context.Context, userID string) (string, error) {
+	f.hashLookups++
 	if u := f.byID(userID); u != nil {
 		return u.hash, nil
 	}
@@ -533,6 +535,55 @@ func TestChangePassword(t *testing.T) {
 	}
 	if w := do(t, h, "POST", "/api/v1/auth/password", `{"current_password":"a","new_password":"b"}`); w.Code != 401 {
 		t.Fatalf("anonymous change = %d", w.Code)
+	}
+}
+
+func TestChangePasswordCountsThroughTheSignInLockout(t *testing.T) {
+	s := newFakeStore()
+	s.add("andi", RoleMember, StatusActive)
+	s.remaining = 3
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "andi")
+	s.reserved, s.confirmed = nil, nil
+	wrong := `{"current_password":"wrong horse","new_password":"new password"}`
+	w := do(t, h, "POST", "/api/v1/auth/password", wrong, session...)
+	if w.Code != 403 || errorCode(t, w) != "WRONG_PASSWORD" || errorDetails(t, w)["remaining"] != float64(3) {
+		t.Fatalf("wrong current = %d %s", w.Code, w.Body.String())
+	}
+	if len(s.reserved) != 1 || s.reserved[0].username != "andi" || len(s.confirmed) != 0 {
+		t.Fatalf("reserved = %+v, confirmed = %v", s.reserved, s.confirmed)
+	}
+	want := sha256.Sum256([]byte("192.0.2.1"))
+	if !bytes.Equal(s.reserved[0].ipHash, want[:]) {
+		t.Fatal("the attempt was not recorded for the peer address")
+	}
+	if w := do(t, h, "POST", "/api/v1/auth/password", `{"current_password":"correct horse","new_password":"new password"}`, session...); w.Code != 204 || len(s.confirmed) != 1 || s.confirmed[0] != 2 {
+		t.Fatalf("correct current = %d, confirmed = %v", w.Code, s.confirmed)
+	}
+	s.locked = &LockedError{RetryAfter: 30 * time.Second}
+	lookups := s.hashLookups
+	for _, current := range []string{"new password", "wrong horse"} {
+		w = do(t, h, "POST", "/api/v1/auth/password", `{"current_password":"`+current+`","new_password":"third password"}`, session...)
+		if w.Code != 429 || errorCode(t, w) != "LOCKED" || errorDetails(t, w)["retry_after"] != float64(30) {
+			t.Fatalf("locked with %q = %d %s", current, w.Code, w.Body.String())
+		}
+	}
+	if s.hashLookups != lookups || !verifyPassword(s.users["andi"].hash, "new password") {
+		t.Fatal("a locked request checked or changed the password")
+	}
+}
+
+func TestChangePasswordValidationDoesNotConsumeAttempts(t *testing.T) {
+	s := newFakeStore()
+	s.add("andi", RoleMember, StatusActive)
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "andi")
+	s.reserved = nil
+	for _, body := range []string{`{"current_password":"wrong horse","new_password":"short"}`, `{"current_password":`} {
+		do(t, h, "POST", "/api/v1/auth/password", body, session...)
+	}
+	if len(s.reserved) != 0 {
+		t.Fatalf("reserved = %+v", s.reserved)
 	}
 }
 

@@ -140,9 +140,7 @@ func (h Handler) login(w http.ResponseWriter, r *http.Request) {
 		username = ""
 	}
 	attempt, err := h.store.ReserveAttempt(r.Context(), username, ipDigest(r.RemoteAddr))
-	if locked, ok := errors.AsType[*LockedError](err); ok {
-		retryAfter := int(math.Ceil(locked.RetryAfter.Seconds()))
-		httpx.WriteErrorDetails(w, http.StatusTooManyRequests, "LOCKED", "Sign-in is locked after too many failed attempts.", map[string]any{"retry_after": retryAfter})
+	if locked(w, err) {
 		return
 	}
 	if err != nil {
@@ -220,13 +218,25 @@ func (h Handler) changePassword(w http.ResponseWriter, r *http.Request, user Use
 		validationFailed(w, "New password must be 8 to 128 characters.")
 		return
 	}
+	attempt, err := h.store.ReserveAttempt(r.Context(), user.Username, ipDigest(r.RemoteAddr))
+	if locked(w, err) {
+		return
+	}
+	if err != nil {
+		internalError(w, "reserve password attempt", err)
+		return
+	}
 	current, err := h.store.PasswordHash(r.Context(), user.ID)
 	if err != nil {
 		internalError(w, "load password hash", err)
 		return
 	}
 	if !verifyPassword(current, input.CurrentPassword) {
-		httpx.WriteError(w, http.StatusForbidden, "WRONG_PASSWORD", "Current password is incorrect.")
+		httpx.WriteErrorDetails(w, http.StatusForbidden, "WRONG_PASSWORD", "Current password is incorrect.", map[string]any{"remaining": attempt.Remaining})
+		return
+	}
+	if err := h.store.ConfirmAttempt(r.Context(), attempt.ID); err != nil {
+		internalError(w, "confirm password attempt", err)
 		return
 	}
 	passwordHash, err := hashPassword(input.NewPassword)
@@ -326,6 +336,16 @@ func (h Handler) requireAdmin(next func(http.ResponseWriter, *http.Request, User
 		}
 		next(w, r, user)
 	})
+}
+
+func locked(w http.ResponseWriter, err error) bool {
+	lock, ok := errors.AsType[*LockedError](err)
+	if !ok {
+		return false
+	}
+	retryAfter := int(math.Ceil(lock.RetryAfter.Seconds()))
+	httpx.WriteErrorDetails(w, http.StatusTooManyRequests, "LOCKED", "Access is locked after too many failed attempts.", map[string]any{"retry_after": retryAfter})
+	return true
 }
 
 func registrationError(w http.ResponseWriter, err error) bool {

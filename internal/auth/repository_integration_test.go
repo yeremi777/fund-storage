@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/yeremi777/fund-storage/internal/database/dbtest"
+	"github.com/yeremi777/fund-storage/internal/httpx"
 )
 
 func newRepository(t *testing.T) (Repository, context.Context) {
@@ -305,6 +307,25 @@ func TestSeedAdmin(t *testing.T) {
 	}
 }
 
+func TestAdminExists(t *testing.T) {
+	r, ctx := newRepository(t)
+	if exists, err := r.AdminExists(ctx); err != nil || exists {
+		t.Fatalf("empty database = %v, error = %v", exists, err)
+	}
+	if _, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"}); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := r.AdminExists(ctx); err != nil || exists {
+		t.Fatalf("members only = %v, error = %v", exists, err)
+	}
+	if _, err := r.SeedAdmin(ctx, NewUser{Username: "admin", PasswordHash: "hash", Name: "Admin"}); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := r.AdminExists(ctx); err != nil || !exists {
+		t.Fatalf("seeded = %v, error = %v", exists, err)
+	}
+}
+
 func TestConcurrentSeedsCreateOneAdmin(t *testing.T) {
 	r, ctx := newRepository(t)
 	var wg sync.WaitGroup
@@ -335,5 +356,46 @@ func TestSeedAdminRefusesAUsernameUsedByAMember(t *testing.T) {
 	}
 	if created, err := r.SeedAdmin(ctx, NewUser{Username: "admin", PasswordHash: "hash", Name: "Admin"}); !errors.Is(err, ErrUsernameTaken) || created {
 		t.Fatalf("seed = %v, error = %v", created, err)
+	}
+}
+
+func TestPasswordChangesAndSignInsShareOneLockout(t *testing.T) {
+	r, ctx := newRepository(t)
+	h := NewHandler(r, testSecret)
+	handler := httpx.Handler(nil, nil, h.Register)
+	hash, err := hashPassword("correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: hash, Name: "Andi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	session := signIn(t, handler, "andi")
+	wrong := `{"current_password":"wrong horse","new_password":"new password"}`
+	for _, remaining := range []float64{4, 3, 2} {
+		w := do(t, handler, "POST", "/api/v1/auth/password", wrong, session...)
+		if w.Code != 403 || errorDetails(t, w)["remaining"] != remaining {
+			t.Fatalf("wrong change = %d %s", w.Code, w.Body.String())
+		}
+	}
+	for range 2 {
+		if w := do(t, handler, "POST", "/api/v1/auth/login", `{"username":"andi","password":"wrong horse"}`); w.Code != 401 {
+			t.Fatalf("wrong sign-in = %d %s", w.Code, w.Body.String())
+		}
+	}
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"password change": do(t, handler, "POST", "/api/v1/auth/password", `{"current_password":"correct horse","new_password":"new password"}`, session...),
+		"sign-in":         do(t, handler, "POST", "/api/v1/auth/login", `{"username":"andi","password":"correct horse"}`),
+	} {
+		if w.Code != 429 || errorCode(t, w) != "LOCKED" {
+			t.Fatalf("%s after five failures = %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	if hash, err := r.PasswordHash(ctx, pending.ID); err != nil || !verifyPassword(hash, "correct horse") {
+		t.Fatal("a locked change altered the password")
 	}
 }

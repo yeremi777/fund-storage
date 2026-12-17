@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yeremi777/fund-storage/internal/auth"
 	"github.com/yeremi777/fund-storage/internal/config"
 	"github.com/yeremi777/fund-storage/internal/database/dbtest"
 )
@@ -98,6 +99,59 @@ func TestServeHealthAndShutDownOnSIGTERM(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("api did not stop within the drain deadline")
+	}
+}
+
+func startAPI(t *testing.T, db config.Database) (*bytes.Buffer, func()) {
+	t.Helper()
+	port := freePort(t)
+	var out bytes.Buffer
+	cmd := exec.Command(binary)
+	cmd.Env = apiEnv(db, port)
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if resp, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/healthz"); err == nil {
+			resp.Body.Close()
+			return &out, stop
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatalf("api never became healthy: %s", out.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestStartupWarnsWhenNoAdminExists(t *testing.T) {
+	_, db := dbtest.Migrated(t)
+	out, stop := startAPI(t, db)
+	stop()
+	if !strings.Contains(out.String(), "no admin exists") || !strings.Contains(out.String(), "make seed name=admin") {
+		t.Fatalf("output = %s", out.String())
+	}
+}
+
+func TestStartupIsQuietWhenTheAdminExists(t *testing.T) {
+	pool, db := dbtest.Migrated(t)
+	admin, err := auth.NewAdmin("admin", "admin12345")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.NewRepository(pool).SeedAdmin(context.Background(), admin); err != nil {
+		t.Fatal(err)
+	}
+	out, stop := startAPI(t, db)
+	stop()
+	if strings.Contains(out.String(), "no admin exists") {
+		t.Fatalf("output = %s", out.String())
 	}
 }
 

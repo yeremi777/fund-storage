@@ -36,6 +36,46 @@ func documentedOperations(contract string) map[string]bool {
 	return operations
 }
 
+func documentedResponses(contract string) map[string][]string {
+	responses := map[string][]string{}
+	operation := ""
+	path := ""
+	inPaths := false
+	for _, line := range strings.Split(contract, "\n") {
+		switch {
+		case line == "paths:":
+			inPaths = true
+		case inPaths && line != "" && !strings.HasPrefix(line, " "):
+			inPaths = false
+		case inPaths && regexp.MustCompile(`^  /\S*:$`).MatchString(line):
+			path = strings.TrimSuffix(strings.TrimSpace(line), ":")
+		case inPaths && regexp.MustCompile(`^    (get|post|put|patch|delete):$`).MatchString(line):
+			operation = strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(line), ":")) + " " + path
+		case inPaths && regexp.MustCompile(`^        '\d{3}':$`).MatchString(line):
+			responses[operation] = append(responses[operation], strings.Trim(strings.TrimSpace(line), "':"))
+		}
+	}
+	return responses
+}
+
+func TestContractDocumentsEveryResponseCode(t *testing.T) {
+	documented := documentedResponses(string(Spec()))
+	for operation, want := range map[string]string{
+		"POST /api/v1/auth/register":                    "201,400,409,413,422,500",
+		"POST /api/v1/auth/login":                       "200,400,401,403,413,429,500",
+		"POST /api/v1/auth/logout":                      "204,401,500",
+		"POST /api/v1/auth/password":                    "204,400,401,403,413,422,429,500",
+		"GET /api/v1/me":                                "200,401,500",
+		"GET /api/v1/admin/registrations":               "200,401,403,500",
+		"POST /api/v1/admin/registrations/{id}/approve": "200,400,401,403,404,409,413,422,500",
+		"POST /api/v1/admin/registrations/{id}/reject":  "204,401,403,404,409,500",
+	} {
+		if got := strings.Join(documented[operation], ","); got != want {
+			t.Errorf("%s documents %s, the handler can return %s", operation, got, want)
+		}
+	}
+}
+
 func TestEmbeddedContract(t *testing.T) {
 	data, err := os.ReadFile("openapi.yaml")
 	if err != nil {

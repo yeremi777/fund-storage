@@ -38,7 +38,7 @@ func (r Repository) CreatePending(ctx context.Context, user NewUser) (User, erro
 	return u, err
 }
 
-// A failed attempt is recorded under per-username and per-IP locks, so concurrent guesses cannot exceed the limits.
+// A failed attempt is recorded under per-username and per-IP locks.
 func (r Repository) ReserveAttempt(ctx context.Context, username string, ipHash []byte) (Attempt, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -192,7 +192,13 @@ func (r Repository) missingOrReviewed(ctx context.Context, id string) error {
 	return ErrNotPending
 }
 
-// The single admin is created, and false is reported when one already exists.
+func (r Repository) AdminExists(ctx context.Context) (bool, error) {
+	var exists bool
+	err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin')").Scan(&exists)
+	return exists, err
+}
+
+// A created flag is reported, false when an admin already exists.
 func (r Repository) SeedAdmin(ctx context.Context, user NewUser) (bool, error) {
 	tag, err := r.pool.Exec(ctx, `INSERT INTO users (username, password_hash, role, name, status)
 		VALUES ($1, $2, 'admin', $3, 'active') ON CONFLICT DO NOTHING`, user.Username, user.PasswordHash, user.Name)
@@ -202,8 +208,8 @@ func (r Repository) SeedAdmin(ctx context.Context, user NewUser) (bool, error) {
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	var exists bool
-	if err := r.pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin')").Scan(&exists); err != nil {
+	exists, err := r.AdminExists(ctx)
+	if err != nil {
 		return false, err
 	}
 	if !exists {
