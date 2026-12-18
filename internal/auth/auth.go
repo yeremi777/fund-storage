@@ -16,9 +16,12 @@ const (
 )
 
 var (
-	ErrUsernameTaken = errors.New("username is already registered")
-	ErrNotFound      = errors.New("not found")
-	ErrNotPending    = errors.New("registration is not pending")
+	ErrUsernameTaken  = errors.New("username is already registered")
+	ErrNotFound       = errors.New("not found")
+	ErrNotPending     = errors.New("registration is not pending")
+	ErrNotApproved    = errors.New("registration is not approved")
+	ErrInactive       = errors.New("user is inactive")
+	ErrAfterDeparture = errors.New("joining month is after the month the first active period closed")
 )
 
 type User struct {

@@ -37,8 +37,10 @@ type store interface {
 	PasswordHash(ctx context.Context, userID string) (string, error)
 	ChangePassword(ctx context.Context, userID string, keep []byte, passwordHash string) error
 	Pending(ctx context.Context) ([]User, error)
-	Approve(ctx context.Context, id string, period time.Time) (User, error)
+	Approve(ctx context.Context, id string, period time.Time, actorID string) (User, error)
 	Reject(ctx context.Context, id string) error
+	SetJoinedPeriod(ctx context.Context, id string, period time.Time, actorID string) (User, error)
+	SetStatus(ctx context.Context, id, status, actorID string) (User, error)
 }
 
 type Handler struct {
@@ -60,6 +62,8 @@ func (h Handler) Register(mux httpx.Mux) {
 	mux.HandleFunc("GET /api/v1/admin/registrations", h.requireAdmin(h.listRegistrations))
 	mux.HandleFunc("POST /api/v1/admin/registrations/{id}/approve", h.requireAdmin(h.approve))
 	mux.HandleFunc("POST /api/v1/admin/registrations/{id}/reject", h.requireAdmin(h.reject))
+	mux.HandleFunc("PUT /api/v1/admin/members/{id}/joined-period", h.requireAdmin(h.setJoinedPeriod))
+	mux.HandleFunc("PUT /api/v1/admin/members/{id}/status", h.requireAdmin(h.setStatus))
 }
 
 type registration struct {
@@ -80,6 +84,10 @@ type passwordChange struct {
 
 type approval struct {
 	JoinedPeriod *string `json:"joined_period"`
+}
+
+type statusChange struct {
+	Status *string `json:"status"`
 }
 
 type userBody struct {
@@ -173,12 +181,16 @@ func (h Handler) login(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusForbidden, "ACCOUNT_PENDING", "Registration is waiting for admin approval.")
 		return
 	case StatusInactive:
-		httpx.WriteError(w, http.StatusForbidden, "ACCOUNT_INACTIVE", "User is inactive.")
+		accountInactive(w)
 		return
 	}
 	s, err := newSession(h.now())
 	if err == nil {
 		err = h.store.CreateSession(r.Context(), credential.User.ID, s.digest, s.expiresAt)
+	}
+	if errors.Is(err, ErrInactive) {
+		accountInactive(w)
+		return
 	}
 	if err != nil {
 		internalError(w, "create session", err)
@@ -264,7 +276,7 @@ func (h Handler) listRegistrations(w http.ResponseWriter, r *http.Request, _ Use
 	writeJSON(w, http.StatusOK, bodies)
 }
 
-func (h Handler) approve(w http.ResponseWriter, r *http.Request, _ User) {
+func (h Handler) approve(w http.ResponseWriter, r *http.Request, admin User) {
 	id := r.PathValue("id")
 	if !uuidPattern.MatchString(id) {
 		notFound(w)
@@ -277,18 +289,61 @@ func (h Handler) approve(w http.ResponseWriter, r *http.Request, _ User) {
 			return
 		}
 	}
-	current := h.now().In(jakarta)
-	period := time.Date(current.Year(), current.Month(), 1, 0, 0, 0, 0, time.UTC)
+	period := h.currentMonth()
 	if input.JoinedPeriod != nil {
-		parsed, err := time.Parse("2006-01", *input.JoinedPeriod)
-		if err != nil || parsed.After(period) || parsed.Year() < 2000 {
-			validationFailed(w, "joined_period must be a month as YYYY-MM from 2000-01 to the current month.")
+		var ok bool
+		if period, ok = h.parseJoinedPeriod(w, *input.JoinedPeriod); !ok {
 			return
 		}
-		period = parsed
 	}
-	user, err := h.store.Approve(r.Context(), id, period)
+	user, err := h.store.Approve(r.Context(), id, period, admin.ID)
 	if registrationError(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, newUserBody(user))
+}
+
+func (h Handler) setJoinedPeriod(w http.ResponseWriter, r *http.Request, admin User) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		memberNotFound(w)
+		return
+	}
+	input, ok := httpx.DecodeJSON[approval](w, r)
+	if !ok {
+		return
+	}
+	if input.JoinedPeriod == nil {
+		validationFailed(w, "joined_period is required.")
+		return
+	}
+	period, ok := h.parseJoinedPeriod(w, *input.JoinedPeriod)
+	if !ok {
+		return
+	}
+	user, err := h.store.SetJoinedPeriod(r.Context(), id, period, admin.ID)
+	if memberError(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, newUserBody(user))
+}
+
+func (h Handler) setStatus(w http.ResponseWriter, r *http.Request, admin User) {
+	id := r.PathValue("id")
+	if !uuidPattern.MatchString(id) {
+		memberNotFound(w)
+		return
+	}
+	input, ok := httpx.DecodeJSON[statusChange](w, r)
+	if !ok {
+		return
+	}
+	if input.Status == nil || (*input.Status != StatusActive && *input.Status != StatusInactive) {
+		validationFailed(w, "status must be active or inactive.")
+		return
+	}
+	user, err := h.store.SetStatus(r.Context(), id, *input.Status, admin.ID)
+	if memberError(w, err) {
 		return
 	}
 	writeJSON(w, http.StatusOK, newUserBody(user))
@@ -304,6 +359,20 @@ func (h Handler) reject(w http.ResponseWriter, r *http.Request, _ User) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h Handler) currentMonth() time.Time {
+	current := h.now().In(jakarta)
+	return time.Date(current.Year(), current.Month(), 1, 0, 0, 0, 0, time.UTC)
+}
+
+func (h Handler) parseJoinedPeriod(w http.ResponseWriter, raw string) (time.Time, bool) {
+	parsed, err := time.Parse("2006-01", raw)
+	if err != nil || parsed.After(h.currentMonth()) || parsed.Year() < 2000 {
+		validationFailed(w, "joined_period must be a month as YYYY-MM from 2000-01 to the current month.")
+		return time.Time{}, false
+	}
+	return parsed, true
 }
 
 func (h Handler) require(next func(http.ResponseWriter, *http.Request, User)) http.HandlerFunc {
@@ -362,6 +431,22 @@ func registrationError(w http.ResponseWriter, err error) bool {
 	return true
 }
 
+func memberError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, ErrNotFound):
+		memberNotFound(w)
+	case errors.Is(err, ErrNotApproved):
+		httpx.WriteError(w, http.StatusConflict, "NOT_APPROVED", "Registration is not approved.")
+	case errors.Is(err, ErrAfterDeparture):
+		validationFailed(w, "joined_period must not be after the month the first active period closed.")
+	default:
+		internalError(w, "change member", err)
+	}
+	return true
+}
+
 func normalizeUsername(username string) string {
 	return strings.ToLower(strings.TrimSpace(username))
 }
@@ -401,6 +486,14 @@ func validationFailed(w http.ResponseWriter, message string) {
 
 func notFound(w http.ResponseWriter) {
 	httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Registration was not found.")
+}
+
+func accountInactive(w http.ResponseWriter) {
+	httpx.WriteError(w, http.StatusForbidden, "ACCOUNT_INACTIVE", "User is inactive.")
+}
+
+func memberNotFound(w http.ResponseWriter) {
+	httpx.WriteError(w, http.StatusNotFound, "NOT_FOUND", "Member was not found.")
 }
 
 func unauthenticated(w http.ResponseWriter) {

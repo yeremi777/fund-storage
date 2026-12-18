@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yeremi777/fund-storage/internal/dues"
 )
 
 const (
@@ -101,9 +102,24 @@ func (r Repository) Credentials(ctx context.Context, username string) (Credentia
 	return Credential{User: u, PasswordHash: hash}, err
 }
 
+// The session is issued under the user's row lock.
 func (r Repository) CreateSession(ctx context.Context, userID string, digest []byte, expiresAt time.Time) error {
-	_, err := r.pool.Exec(ctx, "INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)", userID, digest, expiresAt)
-	return err
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	if err := tx.QueryRow(ctx, "SELECT status FROM users WHERE id = $1 FOR UPDATE", userID).Scan(&status); err != nil {
+		return err
+	}
+	if status != StatusActive {
+		return ErrInactive
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)", userID, digest, expiresAt); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r Repository) SessionUser(ctx context.Context, userID string, digest []byte) (User, error) {
@@ -161,13 +177,92 @@ func (r Repository) Pending(ctx context.Context) ([]User, error) {
 	return users, rows.Err()
 }
 
-func (r Repository) Approve(ctx context.Context, id string, period time.Time) (User, error) {
-	u, err := scanUser(r.pool.QueryRow(ctx, `UPDATE users u SET status = 'active', joined_period = $2
+func (r Repository) Approve(ctx context.Context, id string, period time.Time, actorID string) (User, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback(ctx)
+	u, err := scanUser(tx.QueryRow(ctx, `UPDATE users u SET status = 'active', joined_period = $2
 		WHERE u.id = $1 AND u.status = 'pending' RETURNING `+userColumns, id, period))
 	if errors.Is(err, pgx.ErrNoRows) {
+		_ = tx.Rollback(ctx)
 		return User{}, r.missingOrReviewed(ctx, id)
 	}
-	return u, err
+	if err != nil {
+		return User{}, err
+	}
+	if err := recordChange(ctx, tx, change{memberID: id, actorID: actorID, kind: dues.ChangeApproved, statusBefore: StatusPending, statusAfter: StatusActive, joinedAfter: &period}); err != nil {
+		return User{}, err
+	}
+	return u, tx.Commit(ctx)
+}
+
+// The change is written under the member row lock; a repeated value writes no history.
+func (r Repository) SetJoinedPeriod(ctx context.Context, id string, period time.Time, actorID string) (User, error) {
+	return r.changeMember(ctx, id, func(tx pgx.Tx, u User) (User, error) {
+		if u.JoinedPeriod != nil && *u.JoinedPeriod == period.Format("2006-01") {
+			return u, nil
+		}
+		history, err := loadChanges(ctx, tx, id)
+		if err != nil {
+			return User{}, err
+		}
+		if last, closed := dues.FirstDeparture(history); closed && last.Before(dues.PeriodOf(period)) {
+			return User{}, ErrAfterDeparture
+		}
+		before, err := time.Parse("2006-01", *u.JoinedPeriod)
+		if err != nil {
+			return User{}, err
+		}
+		if err := recordChange(ctx, tx, change{memberID: id, actorID: actorID, kind: dues.ChangeJoinedCorrected, statusBefore: u.Status, statusAfter: u.Status, joinedBefore: &before, joinedAfter: &period}); err != nil {
+			return User{}, err
+		}
+		return scanUser(tx.QueryRow(ctx, "UPDATE users u SET joined_period = $2 WHERE u.id = $1 RETURNING "+userColumns, id, period))
+	})
+}
+
+// Every session of the member is revoked in the deactivation transaction.
+func (r Repository) SetStatus(ctx context.Context, id, status, actorID string) (User, error) {
+	return r.changeMember(ctx, id, func(tx pgx.Tx, u User) (User, error) {
+		if u.Status == status {
+			return u, nil
+		}
+		kind := dues.ChangeReactivated
+		if status == StatusInactive {
+			kind = dues.ChangeDeactivated
+		}
+		if err := recordChange(ctx, tx, change{memberID: id, actorID: actorID, kind: kind, statusBefore: u.Status, statusAfter: status}); err != nil {
+			return User{}, err
+		}
+		if status == StatusInactive {
+			if _, err := tx.Exec(ctx, "UPDATE user_sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL", id); err != nil {
+				return User{}, err
+			}
+		}
+		return scanUser(tx.QueryRow(ctx, "UPDATE users u SET status = $2 WHERE u.id = $1 RETURNING "+userColumns, id, status))
+	})
+}
+
+func (r Repository) changeMember(ctx context.Context, id string, apply func(pgx.Tx, User) (User, error)) (User, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback(ctx)
+	u, err := scanUser(tx.QueryRow(ctx, "SELECT "+userColumns+" FROM users u WHERE u.id = $1 FOR UPDATE", id))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) || (err == nil && u.Role != RoleMember):
+		return User{}, ErrNotFound
+	case err != nil:
+		return User{}, err
+	case u.Status == StatusPending:
+		return User{}, ErrNotApproved
+	}
+	if u, err = apply(tx, u); err != nil {
+		return User{}, err
+	}
+	return u, tx.Commit(ctx)
 }
 
 func (r Repository) Reject(ctx context.Context, id string) error {
