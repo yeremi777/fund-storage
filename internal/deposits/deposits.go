@@ -3,6 +3,8 @@ package deposits
 import (
 	"errors"
 	"time"
+
+	"github.com/yeremi777/fund-storage/internal/formdata"
 )
 
 const (
@@ -25,12 +27,9 @@ var (
 	ErrIdempotencyConflict = errors.New("idempotency key was used with different input")
 )
 
-// A request value that failed validation.
-type InvalidError struct{ Message string }
+type InvalidError = formdata.InvalidError
 
-func (e *InvalidError) Error() string { return e.Message }
-
-func invalid(message string) error { return &InvalidError{Message: message} }
+var invalid = formdata.Invalid
 
 type Deposit struct {
 	ID                   string

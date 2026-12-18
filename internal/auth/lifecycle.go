@@ -24,7 +24,8 @@ func recordChange(ctx context.Context, tx pgx.Tx, c change) error {
 	return err
 }
 
-func loadChanges(ctx context.Context, tx pgx.Tx, memberID string) ([]dues.Change, error) {
+// The recorded membership changes of a member in sequence order.
+func LoadChanges(ctx context.Context, tx pgx.Tx, memberID string) ([]dues.Change, error) {
 	rows, err := tx.Query(ctx, `SELECT kind, confirmed_at, joined_after, kind = 'baseline' AND status_after = 'inactive'
 		FROM member_changes WHERE member_id = $1 ORDER BY seq`, memberID)
 	if err != nil {

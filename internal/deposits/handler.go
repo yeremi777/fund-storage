@@ -6,17 +6,15 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/yeremi777/fund-storage/internal/auth"
+	"github.com/yeremi777/fund-storage/internal/formdata"
 	"github.com/yeremi777/fund-storage/internal/httpx"
 	"github.com/yeremi777/fund-storage/internal/proof"
 )
-
-var uuidPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 var proofExtensions = map[string]string{"image/jpeg": "jpg", "image/png": "png", "application/pdf": "pdf"}
 
@@ -81,7 +79,7 @@ func newDepositBody(d Deposit) depositBody {
 
 func (h Handler) submit(w http.ResponseWriter, r *http.Request, member auth.User) {
 	key := r.Header.Get("Idempotency-Key")
-	if !uuidPattern.MatchString(key) {
+	if !formdata.IsUUID(key) {
 		invalidRequest(w, "Idempotency-Key must be a UUID.")
 		return
 	}
@@ -136,7 +134,7 @@ func (h Handler) list(w http.ResponseWriter, r *http.Request, memberID string) {
 
 func (h Handler) approve(w http.ResponseWriter, r *http.Request, admin auth.User) {
 	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
+	if !formdata.IsUUID(id) {
 		notFound(w)
 		return
 	}
@@ -157,7 +155,7 @@ func (h Handler) approve(w http.ResponseWriter, r *http.Request, admin auth.User
 
 func (h Handler) reject(w http.ResponseWriter, r *http.Request, admin auth.User) {
 	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
+	if !formdata.IsUUID(id) {
 		notFound(w)
 		return
 	}
@@ -184,7 +182,7 @@ func (h Handler) reject(w http.ResponseWriter, r *http.Request, admin auth.User)
 
 func (h Handler) downloadProof(w http.ResponseWriter, r *http.Request, user auth.User) {
 	id := r.PathValue("id")
-	if !uuidPattern.MatchString(id) {
+	if !formdata.IsUUID(id) {
 		notFound(w)
 		return
 	}

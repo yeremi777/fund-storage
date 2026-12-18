@@ -19,6 +19,10 @@ tags:
     description: Admin changes to an approved member.
   - name: deposits
     description: Member deposit submission and admin verification with proof files.
+  - name: expenses
+    description: Admin-recorded group spending with optional proof files.
+  - name: refunds
+    description: Admin refunds of a member's available credit.
 paths:
   /:
     get:
@@ -629,6 +633,144 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/admin/expenses:
+    post:
+      tags: [expenses]
+      summary: Record an expense.
+      description: An expense is recorded as a confirmed outflow with an optional proof, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/AdminIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExpenseSubmission'
+            encoding:
+              proof:
+                contentType: image/jpeg, image/png, application/pdf
+      responses:
+        '200':
+          description: The earlier expense for the same key was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Expense'
+        '201':
+          description: The expense was recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Expense'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/ExpenseConflict'
+        '413':
+          $ref: '#/components/responses/MultipartTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/expenses/{id}/proof:
+    get:
+      tags: [expenses]
+      summary: Download an expense proof.
+      description: The proof file is returned as a private attachment, and the operation is open to every signed-in user.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/ExpenseId'
+      responses:
+        '200':
+          description: The proof file was returned.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+            X-Content-Type-Options:
+              schema:
+                type: string
+                example: nosniff
+            Content-Disposition:
+              schema:
+                type: string
+                example: attachment; filename="expense-6f1c2f6e-3b53-4a39-9a55-0f0d8a4a8d11.pdf"
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/ExpenseProofNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/refunds:
+    post:
+      tags: [refunds]
+      summary: Refund a member.
+      description: A refund is paid out of the member's available credit, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/AdminIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+            example:
+              member_id: 6f1c2f6e-3b53-4a39-9a55-0f0d8a4a8d11
+              amount: 60000
+              refund_date: '2026-12-17'
+      responses:
+        '200':
+          description: The earlier refund for the same key was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '201':
+          description: The refund was recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/MemberNotFound'
+        '409':
+          $ref: '#/components/responses/RefundConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     bearerAuth:
@@ -671,6 +813,22 @@ components:
       in: header
       required: true
       description: A UUID that identifies this submission, scoped to the member.
+      schema:
+        type: string
+        format: uuid
+    ExpenseId:
+      name: id
+      in: path
+      required: true
+      description: The expense ID.
+      schema:
+        type: string
+        format: uuid
+    AdminIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: A UUID that identifies this operation, scoped to the admin and the operation.
       schema:
         type: string
         format: uuid
@@ -830,6 +988,65 @@ components:
             error:
               code: IDEMPOTENCY_CONFLICT
               message: Idempotency-Key was used with different input.
+    ExpenseConflict:
+      description: The balance does not cover the amount, or the Idempotency-Key was already used with different input.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            balance:
+              value:
+                error:
+                  code: INSUFFICIENT_BALANCE
+                  message: Amount exceeds the Balance.
+            key:
+              value:
+                error:
+                  code: IDEMPOTENCY_CONFLICT
+                  message: Idempotency-Key was used with different input.
+    RefundConflict:
+      description: The registration is pending, the credit is unknown or too small, the balance is too small, or the Idempotency-Key was already used with different input.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            pending:
+              value:
+                error:
+                  code: NOT_APPROVED
+                  message: Registration is not approved.
+            unknown:
+              value:
+                error:
+                  code: CREDIT_UNAVAILABLE
+                  message: Credit is unavailable until every Dues rate is known.
+            credit:
+              value:
+                error:
+                  code: INSUFFICIENT_CREDIT
+                  message: Refund exceeds the available Credit.
+            balance:
+              value:
+                error:
+                  code: INSUFFICIENT_BALANCE
+                  message: Amount exceeds the Balance.
+            key:
+              value:
+                error:
+                  code: IDEMPOTENCY_CONFLICT
+                  message: Idempotency-Key was used with different input.
+    ExpenseProofNotFound:
+      description: The expense or its proof was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_FOUND
+              message: Proof was not found.
     Locked:
       description: The request was refused because the username or IP is locked.
       content:
@@ -1031,6 +1248,100 @@ components:
           description: When the deposit was reviewed.
         rejection_reason:
           type: [string, 'null']
+    ExpenseSubmission:
+      type: object
+      additionalProperties: false
+      required: [amount, category, recipient, description, expense_date]
+      properties:
+        amount:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          description: Whole IDR.
+        category:
+          type: string
+          enum: [transportation, accommodation, food, attraction_tickets, administration, other]
+        recipient:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The recipient, after trimming.
+        description:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The description, after trimming.
+        expense_date:
+          type: string
+          format: date
+          description: When the money changed hands, through tomorrow in Asia/Jakarta.
+        proof:
+          type: string
+          format: binary
+          description: An optional JPEG, PNG or PDF file of at most 4 MiB.
+    Expense:
+      type: object
+      required: [id, amount, category, recipient, description, expense_date, has_proof, confirmed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          description: Whole IDR.
+        category:
+          type: string
+          enum: [transportation, accommodation, food, attraction_tickets, administration, other]
+        recipient:
+          type: string
+        description:
+          type: string
+        expense_date:
+          type: string
+          format: date
+        has_proof:
+          type: boolean
+        confirmed_at:
+          type: string
+          format: date-time
+          description: The server confirmation time, which decides the statement cutoff.
+    RefundRequest:
+      type: object
+      additionalProperties: false
+      required: [member_id, amount, refund_date]
+      properties:
+        member_id:
+          type: string
+          format: uuid
+          description: An approved member, active or inactive.
+        amount:
+          type: integer
+          minimum: 1
+          description: Whole IDR, at most the member's available credit.
+        refund_date:
+          type: string
+          format: date
+          description: When the money changed hands, through tomorrow in Asia/Jakarta.
+    Refund:
+      type: object
+      required: [id, member_id, amount, refund_date, confirmed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        member_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          description: Whole IDR.
+        refund_date:
+          type: string
+          format: date
+        confirmed_at:
+          type: string
+          format: date-time
+          description: The server confirmation time, which decides the statement cutoff.
     SignIn:
       type: object
       required: [access_token, session_hash, expires_at, user]

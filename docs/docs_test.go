@@ -10,6 +10,7 @@ import (
 
 	"github.com/yeremi777/fund-storage/internal/auth"
 	"github.com/yeremi777/fund-storage/internal/deposits"
+	"github.com/yeremi777/fund-storage/internal/outflows"
 )
 
 type routeRecorder struct{ patterns []string }
@@ -78,6 +79,9 @@ func TestContractDocumentsEveryResponseCode(t *testing.T) {
 		"GET /api/v1/admin/deposits":                    "200,401,403,422,500",
 		"POST /api/v1/admin/deposits/{id}/approve":      "200,401,403,404,409,413,422,500",
 		"POST /api/v1/admin/deposits/{id}/reject":       "200,400,401,403,404,409,413,422,500",
+		"POST /api/v1/admin/expenses":                   "200,201,401,403,409,413,422,500",
+		"GET /api/v1/expenses/{id}/proof":               "200,401,404,500",
+		"POST /api/v1/admin/refunds":                    "200,201,400,401,403,404,409,413,422,500",
 	} {
 		if got := strings.Join(documented[operation], ","); got != want {
 			t.Errorf("%s documents %s, the handler can return %s", operation, got, want)
@@ -103,6 +107,7 @@ func TestContractDocumentsEveryRoute(t *testing.T) {
 	authHandler := auth.NewHandler(nil, nil)
 	authHandler.Register(&routes)
 	deposits.NewHandler(nil, authHandler.Require, authHandler.RequireAdmin).Register(&routes)
+	outflows.NewHandler(nil, authHandler.Require, authHandler.RequireAdmin).Register(&routes)
 	documented := documentedOperations(string(Spec()))
 	want := append(routes.patterns, "GET /healthz", "GET /")
 	for _, pattern := range want {
@@ -127,7 +132,7 @@ func TestContractReferencesResolve(t *testing.T) {
 
 func TestContractDeclaresSecurityAndErrors(t *testing.T) {
 	contract := string(Spec())
-	for _, part := range []string{"bearerAuth:", "sessionHash:", "name: x-session-hash", "bearerFormat: JWT", "USERNAME_TAKEN", "INVALID_CREDENTIALS", "ACCOUNT_PENDING", "ACCOUNT_INACTIVE", "LOCKED", "UNAUTHENTICATED", "FORBIDDEN", "WRONG_PASSWORD", "NOT_PENDING", "VALIDATION_FAILED", "ALREADY_REVIEWED", "IDEMPOTENCY_CONFLICT", "MALFORMED_JSON", "PAYLOAD_TOO_LARGE", "retry_after", "remaining"} {
+	for _, part := range []string{"bearerAuth:", "sessionHash:", "name: x-session-hash", "bearerFormat: JWT", "USERNAME_TAKEN", "INVALID_CREDENTIALS", "ACCOUNT_PENDING", "ACCOUNT_INACTIVE", "LOCKED", "UNAUTHENTICATED", "FORBIDDEN", "WRONG_PASSWORD", "NOT_PENDING", "VALIDATION_FAILED", "ALREADY_REVIEWED", "IDEMPOTENCY_CONFLICT", "CREDIT_UNAVAILABLE", "INSUFFICIENT_CREDIT", "INSUFFICIENT_BALANCE", "MALFORMED_JSON", "PAYLOAD_TOO_LARGE", "retry_after", "remaining"} {
 		if !strings.Contains(contract, part) {
 			t.Errorf("contract is missing %s", part)
 		}
