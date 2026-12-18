@@ -14,7 +14,7 @@ type Repository struct{ pool *pgxpool.Pool }
 
 func NewRepository(pool *pgxpool.Pool) Repository { return Repository{pool: pool} }
 
-// Members, membership changes, Deposits, rate entries and reminder days are read from one snapshot.
+// Members, membership changes, Deposits, Refunds, rate entries and reminder days are read from one snapshot.
 func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -71,6 +71,21 @@ func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
 			return fmt.Errorf("deposit of unknown member %s", id)
 		}
 		s.Members[i].Deposits = append(s.Members[i].Deposits, d)
+		return nil
+	}); err != nil {
+		return Snapshot{}, err
+	}
+	if err := each(ctx, tx, "SELECT member_id, amount, confirmed_at FROM refunds ORDER BY confirmed_at, id", func(rows pgx.Rows) error {
+		var id string
+		var refund dues.Refund
+		if err := rows.Scan(&id, &refund.Amount, &refund.ConfirmedAt); err != nil {
+			return err
+		}
+		i, ok := index[id]
+		if !ok {
+			return fmt.Errorf("refund of unknown member %s", id)
+		}
+		s.Members[i].Refunds = append(s.Members[i].Refunds, refund)
 		return nil
 	}); err != nil {
 		return Snapshot{}, err

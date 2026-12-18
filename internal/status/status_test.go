@@ -100,6 +100,15 @@ func TestAprilExampleVerifyingTheSecondDepositSettlesTheMonth(t *testing.T) {
 	}
 }
 
+func TestARefundConfirmedBeforeTheCutoffReducesTheSettledAmount(t *testing.T) {
+	snapshot := aprilMember(verified(300000, at(time.April, 20, 10, 0)))
+	snapshot.Members[0].Refunds = []dues.Refund{{Amount: 150000, ConfirmedAt: at(time.April, 22, 10, 0)}}
+	row := only(t, current(t, snapshot, apr, at(time.April, 25, 12, 0)))
+	if row.Status != Partial || *row.Settled != 150000 || *row.Outstanding != 50000 {
+		t.Fatalf("row = %+v", row)
+	}
+}
+
 func TestReminderStartsOnTheConfiguredDayOfTheCurrentMonth(t *testing.T) {
 	snapshot := aprilMember()
 	for name, tc := range map[string]struct {

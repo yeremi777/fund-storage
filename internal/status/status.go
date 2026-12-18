@@ -24,6 +24,7 @@ type Member struct {
 	Name     string
 	Changes  []dues.Change
 	Deposits []dues.Deposit
+	Refunds  []dues.Refund
 }
 
 // A stored rate entry with the instant it was recorded.
@@ -86,7 +87,7 @@ func memberRow(m Member, rates dues.Rates, period dues.Period, cutoff, day time.
 	case err != nil:
 		return Row{}, false, err
 	}
-	statement, err := dues.Calculate(dues.Input{Joined: &membership.Joined, Away: membership.Away, Rates: rates, Deposits: m.Deposits}, period, cutoff)
+	statement, err := dues.Calculate(dues.Input{Joined: &membership.Joined, Away: membership.Away, Rates: rates, Deposits: m.Deposits, Refunds: m.Refunds}, period, cutoff)
 	if err != nil {
 		return Row{}, false, err
 	}
