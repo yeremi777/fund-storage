@@ -9,13 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yeremi777/fund-storage/internal/database"
 	"github.com/yeremi777/fund-storage/internal/proof"
 )
 
 const depositColumns = `d.id, d.member_id, d.amount, d.method, d.payment_date, d.note, d.status, d.proof_status, d.submitted_at,
 	d.confirmed_payment_date, d.reviewer_id, d.reviewed_at, d.rejection_reason`
-
-const fundLock = "SELECT pg_advisory_xact_lock(hashtextextended('fund', 0))"
 
 type Repository struct{ pool *pgxpool.Pool }
 
@@ -144,7 +143,7 @@ func (r Repository) review(ctx context.Context, id string, lockFund bool, apply 
 	}
 	defer tx.Rollback(ctx)
 	if lockFund {
-		if _, err := tx.Exec(ctx, fundLock); err != nil {
+		if _, err := tx.Exec(ctx, database.FundLock); err != nil {
 			return Deposit{}, err
 		}
 	}

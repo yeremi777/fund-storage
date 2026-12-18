@@ -326,7 +326,7 @@ func TestPersistedHistoryReplaysIntoTheMembershipKnownAtACutoff(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		changes, err := loadChanges(ctx, tx, memberID)
+		changes, err := LoadChanges(ctx, tx, memberID)
 		if err != nil {
 			t.Fatal(err)
 		}

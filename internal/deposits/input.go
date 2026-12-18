@@ -2,7 +2,6 @@ package deposits
 
 import (
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"mime/multipart"
 	"regexp"
@@ -12,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yeremi777/fund-storage/internal/formdata"
 	"github.com/yeremi777/fund-storage/internal/proof"
 )
 
@@ -20,7 +20,6 @@ const (
 	maxAmount     = 100_000_000
 	maxNote       = 500
 	maxBackdating = 400
-	proofField    = "proof"
 )
 
 var (
@@ -61,11 +60,11 @@ func (s Submission) digest() [sha256.Size]byte {
 func isElectronic(method string) bool { return method == MethodBankTransfer || method == MethodEWallet }
 
 func parseSubmission(form *multipart.Form) (Submission, error) {
-	if err := onlyFields(form, "amount", "method", "payment_date", "note", "proof_sent_directly"); err != nil {
+	if err := formdata.OnlyFields(form, "amount", "method", "payment_date", "note", "proof_sent_directly"); err != nil {
 		return Submission{}, err
 	}
 	var s Submission
-	amount, err := field(form, "amount")
+	amount, err := formdata.Field(form, "amount")
 	if err != nil {
 		return Submission{}, err
 	}
@@ -75,30 +74,30 @@ func parseSubmission(form *multipart.Form) (Submission, error) {
 	if s.Amount, err = strconv.ParseInt(amount, 10, 64); err != nil || s.Amount < minAmount || s.Amount > maxAmount {
 		return Submission{}, invalid("amount must be from 1,000 through 100,000,000 rupiah.")
 	}
-	if s.Method, err = field(form, "method"); err != nil {
+	if s.Method, err = formdata.Field(form, "method"); err != nil {
 		return Submission{}, err
 	}
 	if !slices.Contains([]string{MethodBankTransfer, MethodCash, MethodEWallet}, s.Method) {
 		return Submission{}, invalid("method must be bank_transfer, cash or e_wallet.")
 	}
-	date, err := field(form, "payment_date")
+	date, err := formdata.Field(form, "payment_date")
 	if err != nil {
 		return Submission{}, err
 	}
 	if s.PaymentDate, err = parseDay(date); err != nil {
 		return Submission{}, err
 	}
-	note, err := optionalField(form, "note")
+	note, err := formdata.OptionalField(form, "note")
 	if err != nil {
 		return Submission{}, err
 	}
 	if note = strings.TrimSpace(note); note != "" {
-		if !validText(note) || utf8.RuneCountInString(note) > maxNote {
+		if !formdata.ValidText(note) || utf8.RuneCountInString(note) > maxNote {
 			return Submission{}, invalid("note must be at most 500 characters of valid text.")
 		}
 		s.Note = &note
 	}
-	direct, err := optionalField(form, "proof_sent_directly")
+	direct, err := formdata.OptionalField(form, "proof_sent_directly")
 	if err != nil {
 		return Submission{}, err
 	}
@@ -109,7 +108,7 @@ func parseSubmission(form *multipart.Form) (Submission, error) {
 	default:
 		return Submission{}, invalid("proof_sent_directly must be true when present.")
 	}
-	if s.Proof, err = readProof(form); err != nil {
+	if s.Proof, err = formdata.ReadProof(form); err != nil {
 		return Submission{}, err
 	}
 	switch {
@@ -124,10 +123,10 @@ func parseSubmission(form *multipart.Form) (Submission, error) {
 }
 
 func parseApproval(form *multipart.Form) (Approval, error) {
-	if err := onlyFields(form, "payment_date"); err != nil {
+	if err := formdata.OnlyFields(form, "payment_date"); err != nil {
 		return Approval{}, err
 	}
-	value, err := field(form, "payment_date")
+	value, err := formdata.Field(form, "payment_date")
 	if err != nil {
 		return Approval{}, err
 	}
@@ -135,7 +134,7 @@ func parseApproval(form *multipart.Form) (Approval, error) {
 	if a.PaymentDate, err = parseDay(value); err != nil {
 		return Approval{}, err
 	}
-	a.Proof, err = readProof(form)
+	a.Proof, err = formdata.ReadProof(form)
 	return a, err
 }
 
@@ -153,13 +152,7 @@ func (d Deposit) checkApproval(a Approval) error {
 	return nil
 }
 
-func parseDay(value string) (time.Time, error) {
-	date, err := time.Parse(time.DateOnly, value)
-	if err != nil {
-		return time.Time{}, invalid("payment_date must be a date as YYYY-MM-DD.")
-	}
-	return date, nil
-}
+func parseDay(value string) (time.Time, error) { return formdata.ParseDay("payment_date", value) }
 
 func (s Submission) checkWindow(now time.Time) error { return checkDateWindow(s.PaymentDate, now) }
 
@@ -175,68 +168,8 @@ func checkDateWindow(date, anchor time.Time) error {
 
 func parseReason(reason string) (string, error) {
 	reason = strings.TrimSpace(reason)
-	if n := utf8.RuneCountInString(reason); n < 3 || n > 500 || !validText(reason) {
+	if n := utf8.RuneCountInString(reason); n < 3 || n > 500 || !formdata.ValidText(reason) {
 		return "", invalid("reason must be 3 to 500 characters of valid text.")
 	}
 	return reason, nil
-}
-
-// Text must be valid UTF-8 without NUL, which PostgreSQL cannot store.
-func validText(text string) bool { return utf8.ValidString(text) && !strings.ContainsRune(text, 0) }
-
-func onlyFields(form *multipart.Form, allowed ...string) error {
-	allowedAll := append([]string{proofField}, allowed...)
-	for name := range form.Value {
-		if !slices.Contains(allowedAll, name) {
-			return invalid(fmt.Sprintf("%s is not accepted.", name))
-		}
-	}
-	for name := range form.File {
-		if name != proofField {
-			return invalid(fmt.Sprintf("%s is not accepted.", name))
-		}
-	}
-	return nil
-}
-
-func field(form *multipart.Form, name string) (string, error) {
-	values := form.Value[name]
-	if len(values) != 1 {
-		return "", invalid(name + " is required exactly once.")
-	}
-	return strings.TrimSpace(values[0]), nil
-}
-
-func optionalField(form *multipart.Form, name string) (string, error) {
-	values := form.Value[name]
-	if len(values) > 1 {
-		return "", invalid(name + " is accepted at most once.")
-	}
-	if len(values) == 0 {
-		return "", nil
-	}
-	return values[0], nil
-}
-
-func readProof(form *multipart.Form) (*proof.File, error) {
-	headers := form.File[proofField]
-	if len(headers) == 0 {
-		return nil, nil
-	}
-	if len(headers) > 1 {
-		return nil, invalid("only one proof file is accepted.")
-	}
-	opened, err := headers[0].Open()
-	if err != nil {
-		return nil, err
-	}
-	defer opened.Close()
-	file, err := proof.Read(opened, headers[0].Header.Get("Content-Type"))
-	if errors.Is(err, proof.ErrInvalid) {
-		return nil, invalid("proof must be a non-empty JPEG, PNG or PDF file matching its declared type.")
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &file, nil
 }

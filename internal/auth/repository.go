@@ -204,7 +204,7 @@ func (r Repository) SetJoinedPeriod(ctx context.Context, id string, period time.
 		if u.JoinedPeriod != nil && *u.JoinedPeriod == period.Format("2006-01") {
 			return u, nil
 		}
-		history, err := loadChanges(ctx, tx, id)
+		history, err := LoadChanges(ctx, tx, id)
 		if err != nil {
 			return User{}, err
 		}
