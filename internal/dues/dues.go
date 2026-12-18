@@ -48,6 +48,9 @@ type Statement struct {
 }
 
 func Calculate(in Input, month Period, cutoff time.Time) (Statement, error) {
+	if err := in.Rates.validate(); err != nil {
+		return Statement{}, err
+	}
 	funds, err := in.fundsBefore(cutoff)
 	if err != nil {
 		return Statement{}, err
@@ -90,6 +93,9 @@ func (in Input) fundsBefore(cutoff time.Time) (int64, error) {
 		}
 		switch d.Status {
 		case DepositVerified:
+			if d.VerifiedAt.IsZero() {
+				return 0, fmt.Errorf("%w: verified deposit has no verification time", ErrInvalidInput)
+			}
 			if d.VerifiedAt.Before(cutoff) {
 				funds += d.Amount
 			}
@@ -101,6 +107,9 @@ func (in Input) fundsBefore(cutoff time.Time) (int64, error) {
 	for _, r := range in.Refunds {
 		if r.Amount <= 0 {
 			return 0, fmt.Errorf("%w: refund amount %d", ErrInvalidInput, r.Amount)
+		}
+		if r.ConfirmedAt.IsZero() {
+			return 0, fmt.Errorf("%w: refund has no confirmation time", ErrInvalidInput)
 		}
 		if r.ConfirmedAt.Before(cutoff) {
 			funds -= r.Amount

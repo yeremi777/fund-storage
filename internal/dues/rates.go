@@ -29,6 +29,20 @@ func (r Rates) For(p Period) (int64, bool) {
 	return in.Amount, true
 }
 
+func (r Rates) validate() error {
+	seen := make(map[Period]bool, len(r))
+	for _, e := range r {
+		if e.Amount <= 0 {
+			return fmt.Errorf("%w: rate amount %d", ErrInvalidInput, e.Amount)
+		}
+		if seen[e.From] {
+			return fmt.Errorf("%w: two rates from %d-%02d", ErrInvalidInput, e.From.Year, e.From.Month)
+		}
+		seen[e.From] = true
+	}
+	return nil
+}
+
 func (r Rates) Set(from Period, amount int64, current Period) (Rates, error) {
 	if amount <= 0 {
 		return nil, fmt.Errorf("%w: rate amount %d", ErrInvalidInput, amount)

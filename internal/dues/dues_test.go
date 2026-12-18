@@ -146,21 +146,67 @@ func TestRejectedAndPendingDepositsContributeZero(t *testing.T) {
 	}
 }
 
-func TestCalculateRejectsInconsistentFunds(t *testing.T) {
+func TestCalculateRejectsInvalidInput(t *testing.T) {
 	rates := Rates{{jan, 100}}
 	cutoff := wibTime(time.February, 1, 0, 0, 0)
 	at := wibTime(time.January, 5, 9, 0, 0)
 	for name, in := range map[string]Input{
-		"zero deposit":          {Joined: &jan, Rates: rates, Deposits: []Deposit{verified(0, at)}},
-		"negative refund":       {Joined: &jan, Rates: rates, Refunds: []Refund{{Amount: -1, ConfirmedAt: at}}},
-		"refund above deposits": {Joined: &jan, Rates: rates, Deposits: []Deposit{verified(10, at)}, Refunds: []Refund{{Amount: 11, ConfirmedAt: at}}},
-		"unknown status":        {Joined: &jan, Rates: rates, Deposits: []Deposit{{Amount: 10, Status: "paid"}}},
+		"zero deposit":                  {Joined: &jan, Rates: rates, Deposits: []Deposit{verified(0, at)}},
+		"negative refund":               {Joined: &jan, Rates: rates, Refunds: []Refund{{Amount: -1, ConfirmedAt: at}}},
+		"refund above deposits":         {Joined: &jan, Rates: rates, Deposits: []Deposit{verified(10, at)}, Refunds: []Refund{{Amount: 11, ConfirmedAt: at}}},
+		"unknown status":                {Joined: &jan, Rates: rates, Deposits: []Deposit{{Amount: 10, Status: "paid"}}},
+		"verified without a time":       {Joined: &jan, Rates: rates, Deposits: []Deposit{{Amount: 10, Status: DepositVerified}}},
+		"refund without a time":         {Joined: &jan, Rates: rates, Deposits: []Deposit{verified(10, at)}, Refunds: []Refund{{Amount: 5}}},
+		"negative rate":                 {Joined: &jan, Rates: Rates{{jan, -100}}, Deposits: []Deposit{verified(10, at)}},
+		"zero rate":                     {Joined: &jan, Rates: Rates{{jan, 0}}},
+		"two rates from the same month": {Joined: &jan, Rates: Rates{{jan, 100}, {jan, 120}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Calculate(in, jan, cutoff); !errors.Is(err, ErrInvalidInput) {
 				t.Fatalf("error = %v", err)
 			}
 		})
+	}
+}
+
+func TestRefundIsCountedOnlyBeforeTheCutoff(t *testing.T) {
+	cutoff := wibTime(time.February, 1, 0, 0, 0)
+	for name, tc := range map[string]struct {
+		confirmedAt time.Time
+		wantCredit  int64
+	}{
+		"one second before midnight": {wibTime(time.January, 31, 23, 59, 59), 85},
+		"exactly at midnight":        {cutoff, 90},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := Input{
+				Joined:   &jan,
+				Rates:    Rates{{jan, 10}},
+				Deposits: []Deposit{verified(100, wibTime(time.January, 5, 9, 0, 0))},
+				Refunds:  []Refund{{Amount: 5, ConfirmedAt: tc.confirmedAt}},
+			}
+			if st := calculate(t, in, jan, cutoff); *st.Credit != tc.wantCredit {
+				t.Fatalf("credit = %d, want %d", *st.Credit, tc.wantCredit)
+			}
+		})
+	}
+}
+
+func TestMonthsRunAcrossTheYearBoundary(t *testing.T) {
+	dec2026 := Period{2026, time.December}
+	in := Input{
+		Joined:   &dec2026,
+		Rates:    Rates{{dec2026, 100}},
+		Deposits: []Deposit{verified(150, wibTime(time.December, 10, 9, 0, 0))},
+	}
+	st := calculate(t, in, Period{2027, time.February}, time.Date(2027, time.March, 1, 0, 0, 0, 0, wib))
+	want := []Month{
+		settledMonth(dec2026, 100, 100),
+		settledMonth(Period{2027, time.January}, 100, 50),
+		settledMonth(Period{2027, time.February}, 100, 0),
+	}
+	if !reflect.DeepEqual(st.Months, want) || *st.Owed != 150 || *st.Credit != 0 {
+		t.Fatalf("statement = %+v", st)
 	}
 }
 
