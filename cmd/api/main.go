@@ -17,6 +17,7 @@ import (
 	"github.com/yeremi777/fund-storage/internal/auth"
 	"github.com/yeremi777/fund-storage/internal/config"
 	"github.com/yeremi777/fund-storage/internal/database"
+	"github.com/yeremi777/fund-storage/internal/deposits"
 	"github.com/yeremi777/fund-storage/internal/httpx"
 )
 
@@ -54,8 +55,14 @@ func run() error {
 	if !adminExists {
 		slog.Warn("no admin exists, run: make seed name=admin")
 	}
+	authHandler := auth.NewHandler(accounts, cfg.JWTSecret)
+	depositHandler := deposits.NewHandler(deposits.NewRepository(pool), authHandler.Require, authHandler.RequireAdmin)
+	register := func(mux httpx.Mux) {
+		authHandler.Register(mux)
+		depositHandler.Register(mux)
+	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
-	srv := &http.Server{Addr: addr, Handler: httpx.Handler(pool, docs.Spec(), auth.NewHandler(accounts, cfg.JWTSecret).Register), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: httpx.Handler(pool, docs.Spec(), register), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("bind API: %w", err)
