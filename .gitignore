@@ -1,2 +1,6 @@
 .env
 *.log
+
+/planning.md
+/product-spec.md
+/requirements-checklist.md
