@@ -20,6 +20,7 @@ import (
 	"github.com/yeremi777/fund-storage/internal/database"
 	"github.com/yeremi777/fund-storage/internal/deposits"
 	"github.com/yeremi777/fund-storage/internal/httpx"
+	"github.com/yeremi777/fund-storage/internal/ledger"
 	"github.com/yeremi777/fund-storage/internal/outflows"
 	"github.com/yeremi777/fund-storage/internal/rates"
 	"github.com/yeremi777/fund-storage/internal/settings"
@@ -67,6 +68,7 @@ func run() error {
 	settingsHandler := settings.NewHandler(settings.NewRepository(pool), authHandler.Require, authHandler.RequireAdmin)
 	statusHandler := status.NewHandler(status.NewRepository(pool), authHandler.Require)
 	auditHandler := audit.NewHandler(audit.NewRepository(pool), authHandler.RequireAdmin)
+	ledgerHandler := ledger.NewHandler(ledger.NewRepository(pool), authHandler.Require)
 	register := func(mux httpx.Mux) {
 		authHandler.Register(mux)
 		depositHandler.Register(mux)
@@ -75,6 +77,7 @@ func run() error {
 		settingsHandler.Register(mux)
 		statusHandler.Register(mux)
 		auditHandler.Register(mux)
+		ledgerHandler.Register(mux)
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
 	srv := &http.Server{Addr: addr, Handler: httpx.Handler(pool, docs.Spec(), register), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}

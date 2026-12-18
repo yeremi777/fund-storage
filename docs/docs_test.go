@@ -11,6 +11,7 @@ import (
 	"github.com/yeremi777/fund-storage/internal/audit"
 	"github.com/yeremi777/fund-storage/internal/auth"
 	"github.com/yeremi777/fund-storage/internal/deposits"
+	"github.com/yeremi777/fund-storage/internal/ledger"
 	"github.com/yeremi777/fund-storage/internal/outflows"
 	"github.com/yeremi777/fund-storage/internal/rates"
 	"github.com/yeremi777/fund-storage/internal/settings"
@@ -92,6 +93,8 @@ func TestContractDocumentsEveryResponseCode(t *testing.T) {
 		"PATCH /api/v1/admin/settings":                  "200,400,401,403,413,422,500",
 		"GET /api/v1/status":                            "200,401,422,500",
 		"GET /api/v1/admin/audit":                       "200,401,403,422,500",
+		"GET /api/v1/ledger":                            "200,401,422,500",
+		"GET /api/v1/reports":                           "200,401,422,500",
 	} {
 		if got := strings.Join(documented[operation], ","); got != want {
 			t.Errorf("%s documents %s, the handler can return %s", operation, got, want)
@@ -122,6 +125,7 @@ func TestContractDocumentsEveryRoute(t *testing.T) {
 	settings.NewHandler(nil, authHandler.Require, authHandler.RequireAdmin).Register(&routes)
 	status.NewHandler(nil, authHandler.Require).Register(&routes)
 	audit.NewHandler(nil, authHandler.RequireAdmin).Register(&routes)
+	ledger.NewHandler(nil, authHandler.Require).Register(&routes)
 	documented := documentedOperations(string(Spec()))
 	want := append(routes.patterns, "GET /healthz", "GET /")
 	for _, pattern := range want {
