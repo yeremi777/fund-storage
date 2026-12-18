@@ -10,6 +10,7 @@ import (
 
 	"github.com/yeremi777/fund-storage/internal/auth"
 	"github.com/yeremi777/fund-storage/internal/deposits"
+	"github.com/yeremi777/fund-storage/internal/ledger"
 )
 
 type routeRecorder struct{ patterns []string }
@@ -78,6 +79,8 @@ func TestContractDocumentsEveryResponseCode(t *testing.T) {
 		"GET /api/v1/admin/deposits":                    "200,401,403,422,500",
 		"POST /api/v1/admin/deposits/{id}/approve":      "200,401,403,404,409,413,422,500",
 		"POST /api/v1/admin/deposits/{id}/reject":       "200,400,401,403,404,409,413,422,500",
+		"GET /api/v1/ledger":                            "200,401,422,500",
+		"GET /api/v1/reports":                           "200,401,422,500",
 	} {
 		if got := strings.Join(documented[operation], ","); got != want {
 			t.Errorf("%s documents %s, the handler can return %s", operation, got, want)
@@ -103,6 +106,7 @@ func TestContractDocumentsEveryRoute(t *testing.T) {
 	authHandler := auth.NewHandler(nil, nil)
 	authHandler.Register(&routes)
 	deposits.NewHandler(nil, authHandler.Require, authHandler.RequireAdmin).Register(&routes)
+	ledger.NewHandler(nil, authHandler.Require).Register(&routes)
 	documented := documentedOperations(string(Spec()))
 	want := append(routes.patterns, "GET /healthz", "GET /")
 	for _, pattern := range want {

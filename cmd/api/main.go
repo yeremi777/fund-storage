@@ -19,6 +19,7 @@ import (
 	"github.com/yeremi777/fund-storage/internal/database"
 	"github.com/yeremi777/fund-storage/internal/deposits"
 	"github.com/yeremi777/fund-storage/internal/httpx"
+	"github.com/yeremi777/fund-storage/internal/ledger"
 )
 
 func main() {
@@ -57,9 +58,11 @@ func run() error {
 	}
 	authHandler := auth.NewHandler(accounts, cfg.JWTSecret)
 	depositHandler := deposits.NewHandler(deposits.NewRepository(pool), authHandler.Require, authHandler.RequireAdmin)
+	ledgerHandler := ledger.NewHandler(ledger.NewRepository(pool), authHandler.Require)
 	register := func(mux httpx.Mux) {
 		authHandler.Register(mux)
 		depositHandler.Register(mux)
+		ledgerHandler.Register(mux)
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
 	srv := &http.Server{Addr: addr, Handler: httpx.Handler(pool, docs.Spec(), register), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}

@@ -19,6 +19,8 @@ tags:
     description: Admin changes to an approved member.
   - name: deposits
     description: Member deposit submission and admin verification with proof files.
+  - name: ledger
+    description: Chronological fund statement with PDF and Excel exports.
 paths:
   /:
     get:
@@ -629,6 +631,90 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/ledger:
+    get:
+      tags: [ledger]
+      summary: Get the ledger.
+      description: Confirmed deposits, expenses and refunds are returned chronologically with the running fund balance, and the operation is limited to signed-in users.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/LedgerYear'
+        - $ref: '#/components/parameters/LedgerMonth'
+        - $ref: '#/components/parameters/LedgerKind'
+        - $ref: '#/components/parameters/LedgerMemberId'
+        - $ref: '#/components/parameters/LedgerAsOf'
+      responses:
+        '200':
+          description: The statement was returned.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerStatement'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/reports:
+    get:
+      tags: [ledger]
+      summary: Download the ledger.
+      description: The same statement is returned as a PDF or Excel file, and the operation is limited to signed-in users.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: format
+          in: query
+          required: true
+          description: The file format.
+          schema:
+            type: string
+            enum: [pdf, xlsx]
+        - $ref: '#/components/parameters/LedgerYear'
+        - $ref: '#/components/parameters/LedgerMonth'
+        - $ref: '#/components/parameters/LedgerKind'
+        - $ref: '#/components/parameters/LedgerMemberId'
+        - $ref: '#/components/parameters/LedgerAsOf'
+      responses:
+        '200':
+          description: The report file was returned.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+            X-Content-Type-Options:
+              schema:
+                type: string
+                example: nosniff
+            Content-Disposition:
+              schema:
+                type: string
+                example: attachment; filename="fund-ledger-2026-04-03.pdf"
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     bearerAuth:
@@ -682,6 +768,48 @@ components:
       schema:
         type: string
         enum: [pending, verified, rejected]
+    LedgerYear:
+      name: year
+      in: query
+      required: false
+      description: Only entries confirmed in this year are listed.
+      schema:
+        type: integer
+        minimum: 2000
+        maximum: 9999
+    LedgerMonth:
+      name: month
+      in: query
+      required: false
+      description: Only entries confirmed in this month are listed, and a year is required.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 12
+    LedgerKind:
+      name: kind
+      in: query
+      required: false
+      description: Only entries of this kind are listed.
+      schema:
+        type: string
+        enum: [deposit, expense, refund]
+    LedgerMemberId:
+      name: member_id
+      in: query
+      required: false
+      description: Only this member's deposits and refunds are listed.
+      schema:
+        type: string
+        format: uuid
+    LedgerAsOf:
+      name: as_of
+      in: query
+      required: false
+      description: The statement ends at the close of this date, up to today. It defaults to now.
+      schema:
+        type: string
+        format: date
   responses:
     MalformedJSON:
       description: The body was not valid JSON, had unknown fields or had trailing data.
@@ -1031,6 +1159,88 @@ components:
           description: When the deposit was reviewed.
         rejection_reason:
           type: [string, 'null']
+    LedgerEntry:
+      type: object
+      required: [ledger_id, source_id, confirmed_at, date, kind, member_id, member_name, description, inflow, outflow, balance]
+      properties:
+        ledger_id:
+          type: string
+          example: inflow-12
+        source_id:
+          type: string
+          format: uuid
+          description: The deposit, expense or refund ID.
+        confirmed_at:
+          type: string
+          format: date-time
+          description: When the entry was confirmed, in WIB.
+        date:
+          type: string
+          format: date
+          description: The payment, expense or refund date.
+        kind:
+          type: string
+          enum: [deposit, expense, refund]
+        member_id:
+          type: [string, 'null']
+          format: uuid
+          description: Null for an expense.
+        member_name:
+          type: [string, 'null']
+        description:
+          type: string
+        inflow:
+          type: integer
+          description: Whole IDR.
+        outflow:
+          type: integer
+          description: Whole IDR.
+        balance:
+          type: integer
+          description: The fund balance after this entry, whole IDR.
+    LedgerFilters:
+      type: object
+      required: [year, month, kind, member_id, as_of]
+      properties:
+        year:
+          type: [integer, 'null']
+        month:
+          type: [integer, 'null']
+        kind:
+          type: [string, 'null']
+          enum: [deposit, expense, refund, null]
+        member_id:
+          type: [string, 'null']
+          format: uuid
+        as_of:
+          type: [string, 'null']
+          format: date
+    LedgerStatement:
+      type: object
+      required: [cutoff, currency, filters, closing_balance, total_inflow, total_outflow, entries]
+      properties:
+        cutoff:
+          type: string
+          format: date-time
+          description: Entries confirmed before this instant are included, in WIB.
+        currency:
+          type: string
+          enum: [IDR]
+        filters:
+          $ref: '#/components/schemas/LedgerFilters'
+        closing_balance:
+          type: integer
+          description: The fund balance at the cutoff, whole IDR.
+        total_inflow:
+          type: integer
+          description: The inflow of the listed entries, whole IDR.
+        total_outflow:
+          type: integer
+          description: The outflow of the listed entries, whole IDR.
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
     SignIn:
       type: object
       required: [access_token, session_hash, expires_at, user]
