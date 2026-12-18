@@ -9,7 +9,7 @@ A sign-in identity with a username, a password and a role of admin or member.
 _Avoid_: account, credential
 
 **Member**:
-A User with the member role who owes Dues every month from the month they join.
+A User with the member role who owes monthly Dues from their joining month through their departure month and again from each return month.
 _Avoid_: anggota, saver
 
 **Admin**:
@@ -29,7 +29,7 @@ An amount a Member hands over, counted toward the Balance and the Member's Dues 
 _Avoid_: payment, setoran, transfer
 
 **Credit**:
-The part of a Member's verified Deposits that exceeds all Dues owed so far.
+The part of a Member's verified Deposits, after completed Refunds, that exceeds all Dues owed so far.
 _Avoid_: overpayment, saldo lebih
 
 **Refund**:
