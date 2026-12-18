@@ -23,6 +23,14 @@ tags:
     description: Admin-recorded group spending with optional proof files.
   - name: refunds
     description: Admin refunds of a member's available credit.
+  - name: dues-rates
+    description: The monthly dues rate schedule.
+  - name: settings
+    description: App name, destination bank details and reminder day.
+  - name: status
+    description: Monthly dues status of each member.
+  - name: audit
+    description: Admin view of committed administrative events.
 paths:
   /:
     get:
@@ -771,6 +779,212 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/dues-rates:
+    get:
+      tags: [dues-rates]
+      summary: Dues rate schedule.
+      description: The rate schedule is returned oldest month first.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      responses:
+        '200':
+          description: The schedule was returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DuesRate'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/dues-rates/{month}:
+    put:
+      tags: [dues-rates]
+      summary: Set a dues rate.
+      description: A rate is set from a month, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: month
+          in: path
+          required: true
+          description: The first month the rate applies to, as YYYY-MM from 2000-01.
+          schema:
+            type: string
+            pattern: '^\d{4}-\d{2}$'
+          example: '2026-06'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DuesRateInput'
+            example:
+              amount: 200000
+      responses:
+        '200':
+          description: The rate was saved, or the stored value was repeated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuesRate'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: A rate already covers that month and the month is not in the future.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error:
+                  code: RATE_IN_FORCE
+                  message: A rate already covers that month and can only change from a future month.
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/settings:
+    get:
+      tags: [settings]
+      summary: App settings.
+      description: The app name, destination bank details and reminder day are returned, and any signed-in user may read them.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      responses:
+        '200':
+          description: The settings were returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/settings:
+    patch:
+      tags: [settings]
+      summary: Change app settings.
+      description: A subset of the settings is changed, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsPatch'
+            example:
+              reminder_day: 25
+      responses:
+        '200':
+          description: The settings were saved, or no value changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/status:
+    get:
+      tags: [status]
+      summary: Monthly status.
+      description: Each member's charge, settled and outstanding amounts are returned for a month.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: The month as YYYY-MM, no later than the current month in Asia/Jakarta, defaulting to the current month.
+          schema:
+            type: string
+            pattern: '^\d{4}-\d{2}$'
+        - name: as_of
+          in: query
+          required: false
+          description: A calendar day as YYYY-MM-DD in Asia/Jakarta, from the first day of the period through today, defaulting to everything known now.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: The status rows were returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MemberStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/audit:
+    get:
+      tags: [audit]
+      summary: Audit events.
+      description: Administrative events are returned newest first, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: The page size from 1 to 1000, defaulting to 200.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 200
+        - name: cursor
+          in: query
+          required: false
+          description: The next_cursor of the previous page.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The events were returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     bearerAuth:
@@ -1380,3 +1594,138 @@ components:
         status:
           type: string
           enum: [ok, unavailable]
+    DuesRate:
+      type: object
+      required: [effective_month, amount, recorded_at]
+      properties:
+        effective_month:
+          type: string
+          description: The first month the rate applies to, as YYYY-MM.
+        amount:
+          type: integer
+          format: int64
+          description: Whole rupiah per month.
+        recorded_at:
+          type: string
+          format: date-time
+          description: When the entry was confirmed.
+    DuesRateInput:
+      type: object
+      additionalProperties: false
+      required: [amount]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Whole rupiah per month.
+    Settings:
+      type: object
+      required: [app_name, bank_name, account_holder, account_number, reminder_day]
+      properties:
+        app_name:
+          type: string
+          description: Defaults to Fund Storage.
+        bank_name:
+          type: [string, 'null']
+        account_holder:
+          type: [string, 'null']
+        account_number:
+          type: [string, 'null']
+          description: Digits kept as text, so leading zeros stay.
+        reminder_day:
+          type: integer
+          description: Defaults to 1.
+    SettingsPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        app_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        reminder_day:
+          type: integer
+          minimum: 1
+          maximum: 28
+        bank_name:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 100
+        account_holder:
+          type: [string, 'null']
+          minLength: 1
+          maxLength: 100
+        account_number:
+          type: [string, 'null']
+          pattern: '^[0-9]{1,40}$'
+          description: The three bank fields are all set or all null.
+    MemberStatus:
+      type: object
+      required: [member_id, name, period, charge, settled, outstanding, status, reminder]
+      properties:
+        member_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        period:
+          type: string
+          description: The month as YYYY-MM.
+        charge:
+          type: [integer, 'null']
+          format: int64
+          description: Null when no rate covers the month or the history is unavailable.
+        settled:
+          type: [integer, 'null']
+          format: int64
+          description: Null when the settlement is unavailable.
+        outstanding:
+          type: [integer, 'null']
+          format: int64
+          description: Null when the settlement is unavailable.
+        status:
+          type: string
+          enum: [paid, partial, unpaid, rate_missing, settlement_unknown, history_unavailable]
+        reminder:
+          type: [boolean, 'null']
+          description: Null when the settlement is unavailable.
+    AuditEvent:
+      type: object
+      required: [id, actor_id, action, target_type, target_id, details, confirmed_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        actor_id:
+          type: string
+          format: uuid
+        action:
+          type: string
+          description: The change, such as deposit.approved or settings.updated.
+        target_type:
+          type: string
+        target_id:
+          type: [string, 'null']
+          format: uuid
+        details:
+          type: object
+          description: The changed fields; account numbers are masked to their last four digits, or fully when four digits or fewer.
+        confirmed_at:
+          type: string
+          format: date-time
+    AuditPage:
+      type: object
+      required: [events, next_cursor, failed_sign_ins_24h]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        next_cursor:
+          type: [string, 'null']
+          description: Null on the last page.
+        failed_sign_ins_24h:
+          type: integer
+          description: Failed sign-ins in the last 24 hours at request time.

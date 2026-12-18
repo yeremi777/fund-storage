@@ -44,6 +44,14 @@ _Avoid_: pengeluaran, withdrawal
 Verified Deposits minus Expenses and Refunds, visible to every Member.
 _Avoid_: saldo, total
 
+**Reminder**:
+A flag on a Member's month whose Dues are not fully covered, set for earlier months and from the configured reminder day for the current month.
+_Avoid_: notification, alert
+
+**Audit event**:
+An append-only record of one confirmed administrative or sign-in action, with its actor, target and time.
+_Avoid_: log entry, activity
+
 ## Relationships
 
 - Every **Member** and the **Admin** is exactly one **User**

@@ -2,6 +2,7 @@ package dues
 
 import (
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -41,6 +42,11 @@ func (s Span) contains(p Period) bool {
 type Membership struct {
 	Joined Period
 	Away   []Span
+}
+
+// A month is chargeable unless it is before joining or a full month away.
+func (m Membership) Chargeable(p Period) bool {
+	return !p.Before(m.Joined) && !slices.ContainsFunc(m.Away, func(s Span) bool { return s.contains(p) })
 }
 
 // The membership known at cutoff, replayed from the changes in sequence order.

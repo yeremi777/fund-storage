@@ -225,3 +225,31 @@ func TestFirstDepartureBoundsTheJoiningMonth(t *testing.T) {
 		t.Fatalf("baseline departure = %v, %v", p, closed)
 	}
 }
+
+func TestChargeableFollowsTheJoiningDepartureAndReturnMonths(t *testing.T) {
+	may := Period{2026, time.May}
+	jun := Period{2026, time.June}
+	m, err := Known([]Change{
+		approved(feb, wibTime(time.February, 2, 8, 0, 0)),
+		deactivated(wibTime(time.March, 10, 9, 0, 0)),
+		reactivated(wibTime(time.May, 12, 9, 0, 0)),
+	}, wibTime(time.June, 30, 0, 0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		month Period
+		want  bool
+	}{
+		"before joining":     {jan, false},
+		"joining month":      {feb, true},
+		"departure month":    {mar, true},
+		"full month away":    {apr, false},
+		"return month":       {may, true},
+		"month after return": {jun, true},
+	} {
+		if got := m.Chargeable(tc.month); got != tc.want {
+			t.Errorf("%s (%v): chargeable = %v, want %v", name, tc.month, got, tc.want)
+		}
+	}
+}

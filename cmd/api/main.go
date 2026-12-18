@@ -14,12 +14,16 @@ import (
 	"time"
 
 	"github.com/yeremi777/fund-storage/docs"
+	"github.com/yeremi777/fund-storage/internal/audit"
 	"github.com/yeremi777/fund-storage/internal/auth"
 	"github.com/yeremi777/fund-storage/internal/config"
 	"github.com/yeremi777/fund-storage/internal/database"
 	"github.com/yeremi777/fund-storage/internal/deposits"
 	"github.com/yeremi777/fund-storage/internal/httpx"
 	"github.com/yeremi777/fund-storage/internal/outflows"
+	"github.com/yeremi777/fund-storage/internal/rates"
+	"github.com/yeremi777/fund-storage/internal/settings"
+	"github.com/yeremi777/fund-storage/internal/status"
 )
 
 func main() {
@@ -59,10 +63,18 @@ func run() error {
 	authHandler := auth.NewHandler(accounts, cfg.JWTSecret)
 	depositHandler := deposits.NewHandler(deposits.NewRepository(pool), authHandler.Require, authHandler.RequireAdmin)
 	outflowHandler := outflows.NewHandler(outflows.NewRepository(pool), authHandler.Require, authHandler.RequireAdmin)
+	ratesHandler := rates.NewHandler(rates.NewRepository(pool), authHandler.Require, authHandler.RequireAdmin)
+	settingsHandler := settings.NewHandler(settings.NewRepository(pool), authHandler.Require, authHandler.RequireAdmin)
+	statusHandler := status.NewHandler(status.NewRepository(pool), authHandler.Require)
+	auditHandler := audit.NewHandler(audit.NewRepository(pool), authHandler.RequireAdmin)
 	register := func(mux httpx.Mux) {
 		authHandler.Register(mux)
 		depositHandler.Register(mux)
 		outflowHandler.Register(mux)
+		ratesHandler.Register(mux)
+		settingsHandler.Register(mux)
+		statusHandler.Register(mux)
+		auditHandler.Register(mux)
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
 	srv := &http.Server{Addr: addr, Handler: httpx.Handler(pool, docs.Spec(), register), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}

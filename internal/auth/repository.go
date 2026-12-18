@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yeremi777/fund-storage/internal/audit"
 	"github.com/yeremi777/fund-storage/internal/dues"
 )
 
@@ -102,15 +103,15 @@ func (r Repository) Credentials(ctx context.Context, username string) (Credentia
 	return Credential{User: u, PasswordHash: hash}, err
 }
 
-// The session is issued under the user's row lock.
+// The session is issued under the user's row lock; an Admin sign-in is audited in the same transaction.
 func (r Repository) CreateSession(ctx context.Context, userID string, digest []byte, expiresAt time.Time) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var status string
-	if err := tx.QueryRow(ctx, "SELECT status FROM users WHERE id = $1 FOR UPDATE", userID).Scan(&status); err != nil {
+	var status, role string
+	if err := tx.QueryRow(ctx, "SELECT status, role FROM users WHERE id = $1 FOR UPDATE", userID).Scan(&status, &role); err != nil {
 		return err
 	}
 	if status != StatusActive {
@@ -118,6 +119,11 @@ func (r Repository) CreateSession(ctx context.Context, userID string, digest []b
 	}
 	if _, err := tx.Exec(ctx, "INSERT INTO user_sessions (user_id, token_hash, expires_at) VALUES ($1, $2, $3)", userID, digest, expiresAt); err != nil {
 		return err
+	}
+	if role == RoleAdmin {
+		if err := audit.Record(ctx, tx, audit.Entry{ActorID: userID, Action: "auth.signed_in", TargetType: "user", TargetID: userID}); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -195,6 +201,10 @@ func (r Repository) Approve(ctx context.Context, id string, period time.Time, ac
 	if err := recordChange(ctx, tx, change{memberID: id, actorID: actorID, kind: dues.ChangeApproved, statusBefore: StatusPending, statusAfter: StatusActive, joinedAfter: &period}); err != nil {
 		return User{}, err
 	}
+	if err := audit.Record(ctx, tx, audit.Entry{ActorID: actorID, Action: "registration.approved", TargetType: "user", TargetID: id,
+		Details: map[string]any{"username": u.Username, "joined_period": period.Format("2006-01")}}); err != nil {
+		return User{}, err
+	}
 	return u, tx.Commit(ctx)
 }
 
@@ -218,6 +228,10 @@ func (r Repository) SetJoinedPeriod(ctx context.Context, id string, period time.
 		if err := recordChange(ctx, tx, change{memberID: id, actorID: actorID, kind: dues.ChangeJoinedCorrected, statusBefore: u.Status, statusAfter: u.Status, joinedBefore: &before, joinedAfter: &period}); err != nil {
 			return User{}, err
 		}
+		if err := audit.Record(ctx, tx, audit.Entry{ActorID: actorID, Action: "member.joined_period_corrected", TargetType: "user", TargetID: id,
+			Details: map[string]any{"before": before.Format("2006-01"), "after": period.Format("2006-01")}}); err != nil {
+			return User{}, err
+		}
 		return scanUser(tx.QueryRow(ctx, "UPDATE users u SET joined_period = $2 WHERE u.id = $1 RETURNING "+userColumns, id, period))
 	})
 }
@@ -233,6 +247,10 @@ func (r Repository) SetStatus(ctx context.Context, id, status, actorID string) (
 			kind = dues.ChangeDeactivated
 		}
 		if err := recordChange(ctx, tx, change{memberID: id, actorID: actorID, kind: kind, statusBefore: u.Status, statusAfter: status}); err != nil {
+			return User{}, err
+		}
+		if err := audit.Record(ctx, tx, audit.Entry{ActorID: actorID, Action: "member." + string(kind), TargetType: "user", TargetID: id,
+			Details: map[string]any{"before": u.Status, "after": status}}); err != nil {
 			return User{}, err
 		}
 		if status == StatusInactive {
@@ -265,15 +283,26 @@ func (r Repository) changeMember(ctx context.Context, id string, apply func(pgx.
 	return u, tx.Commit(ctx)
 }
 
-func (r Repository) Reject(ctx context.Context, id string) error {
-	tag, err := r.pool.Exec(ctx, "DELETE FROM users WHERE id = $1 AND status = 'pending'", id)
+// The registration is deleted and the decision audited in one transaction.
+func (r Repository) Reject(ctx context.Context, id, actorID string) error {
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	defer tx.Rollback(ctx)
+	var username string
+	err = tx.QueryRow(ctx, "DELETE FROM users WHERE id = $1 AND status = 'pending' RETURNING username", id).Scan(&username)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_ = tx.Rollback(ctx)
 		return r.missingOrReviewed(ctx, id)
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if err := audit.Record(ctx, tx, audit.Entry{ActorID: actorID, Action: "registration.rejected", TargetType: "user", TargetID: id, Details: map[string]any{"username": username}}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r Repository) missingOrReviewed(ctx context.Context, id string) error {
