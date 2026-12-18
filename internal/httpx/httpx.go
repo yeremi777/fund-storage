@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strings"
 	"time"
@@ -143,4 +144,21 @@ func DecodeJSON[T any](w http.ResponseWriter, r *http.Request) (T, bool) {
 		return value, false
 	}
 	return value, true
+}
+
+const multipartLimit = 5 << 20
+
+// The multipart body is held in memory within multipartLimit.
+func DecodeMultipart(w http.ResponseWriter, r *http.Request) (*multipart.Form, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, multipartLimit)
+	if err := r.ParseMultipartForm(multipartLimit); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			WriteError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Request body exceeds 5 MiB.")
+		} else {
+			WriteError(w, http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Request body is not valid multipart form data.")
+		}
+		return nil, false
+	}
+	return r.MultipartForm, true
 }

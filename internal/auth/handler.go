@@ -56,14 +56,14 @@ func NewHandler(s store, secret []byte) Handler {
 func (h Handler) Register(mux httpx.Mux) {
 	mux.HandleFunc("POST /api/v1/auth/register", h.register)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
-	mux.HandleFunc("POST /api/v1/auth/logout", h.require(h.logout))
-	mux.HandleFunc("POST /api/v1/auth/password", h.require(h.changePassword))
-	mux.HandleFunc("GET /api/v1/me", h.require(h.me))
-	mux.HandleFunc("GET /api/v1/admin/registrations", h.requireAdmin(h.listRegistrations))
-	mux.HandleFunc("POST /api/v1/admin/registrations/{id}/approve", h.requireAdmin(h.approve))
-	mux.HandleFunc("POST /api/v1/admin/registrations/{id}/reject", h.requireAdmin(h.reject))
-	mux.HandleFunc("PUT /api/v1/admin/members/{id}/joined-period", h.requireAdmin(h.setJoinedPeriod))
-	mux.HandleFunc("PUT /api/v1/admin/members/{id}/status", h.requireAdmin(h.setStatus))
+	mux.HandleFunc("POST /api/v1/auth/logout", h.Require(h.logout))
+	mux.HandleFunc("POST /api/v1/auth/password", h.Require(h.changePassword))
+	mux.HandleFunc("GET /api/v1/me", h.Require(h.me))
+	mux.HandleFunc("GET /api/v1/admin/registrations", h.RequireAdmin(h.listRegistrations))
+	mux.HandleFunc("POST /api/v1/admin/registrations/{id}/approve", h.RequireAdmin(h.approve))
+	mux.HandleFunc("POST /api/v1/admin/registrations/{id}/reject", h.RequireAdmin(h.reject))
+	mux.HandleFunc("PUT /api/v1/admin/members/{id}/joined-period", h.RequireAdmin(h.setJoinedPeriod))
+	mux.HandleFunc("PUT /api/v1/admin/members/{id}/status", h.RequireAdmin(h.setStatus))
 }
 
 type registration struct {
@@ -375,7 +375,8 @@ func (h Handler) parseJoinedPeriod(w http.ResponseWriter, raw string) (time.Time
 	return parsed, true
 }
 
-func (h Handler) require(next func(http.ResponseWriter, *http.Request, User)) http.HandlerFunc {
+// A route is limited to a signed-in user.
+func (h Handler) Require(next func(http.ResponseWriter, *http.Request, User)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, hasBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		identifier := r.Header.Get("x-session-hash")
@@ -397,8 +398,9 @@ func (h Handler) require(next func(http.ResponseWriter, *http.Request, User)) ht
 	}
 }
 
-func (h Handler) requireAdmin(next func(http.ResponseWriter, *http.Request, User)) http.HandlerFunc {
-	return h.require(func(w http.ResponseWriter, r *http.Request, user User) {
+// A route is limited to the signed-in admin.
+func (h Handler) RequireAdmin(next func(http.ResponseWriter, *http.Request, User)) http.HandlerFunc {
+	return h.Require(func(w http.ResponseWriter, r *http.Request, user User) {
 		if user.Role != RoleAdmin {
 			httpx.WriteError(w, http.StatusForbidden, "FORBIDDEN", "Admin access is required.")
 			return

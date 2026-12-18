@@ -1,8 +1,10 @@
 package httpx
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -168,5 +170,62 @@ func TestWriteErrorDetails(t *testing.T) {
 	WriteError(w, http.StatusNotFound, "NOT_FOUND", "Gone.")
 	if strings.Contains(w.Body.String(), "details") {
 		t.Fatalf("body = %s", w.Body.String())
+	}
+}
+
+func multipartRequest(t *testing.T, fields map[string]string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, value := range fields {
+		if err := writer.WriteField(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/", &body)
+	r.Header.Set("Content-Type", writer.FormDataContentType())
+	return r
+}
+
+func TestDecodeMultipart(t *testing.T) {
+	t.Run("fields are read", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		form, ok := DecodeMultipart(w, multipartRequest(t, map[string]string{"amount": "1000"}))
+		if !ok || form.Value["amount"][0] != "1000" {
+			t.Fatalf("ok=%v body=%s", ok, w.Body.String())
+		}
+	})
+	base := int(multipartRequest(t, map[string]string{"pad": ""}).ContentLength)
+	for name, tc := range map[string]struct {
+		pad    int
+		status int
+	}{
+		"body of exactly 5 MiB is read":    {5<<20 - base, http.StatusOK},
+		"body one byte above 5 MiB is 413": {5<<20 - base + 1, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			_, ok := DecodeMultipart(w, multipartRequest(t, map[string]string{"pad": strings.Repeat("x", tc.pad)}))
+			if ok != (tc.status == http.StatusOK) || (!ok && (w.Code != tc.status || !strings.Contains(w.Body.String(), `"PAYLOAD_TOO_LARGE"`))) {
+				t.Fatalf("ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
+			}
+		})
+	}
+	for name, tc := range map[string]struct{ contentType, body string }{
+		"json body":        {"application/json", `{"amount":1000}`},
+		"missing boundary": {"multipart/form-data", "x"},
+		"truncated body":   {"multipart/form-data; boundary=b", "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nvalue"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+			if _, ok := DecodeMultipart(w, r); ok || w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"VALIDATION_FAILED"`) {
+				t.Fatalf("ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
+			}
+		})
 	}
 }

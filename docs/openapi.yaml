@@ -17,6 +17,8 @@ tags:
     description: Admin review of pending registrations.
   - name: members
     description: Admin changes to an approved member.
+  - name: deposits
+    description: Member deposit submission and admin verification with proof files.
 paths:
   /:
     get:
@@ -404,6 +406,229 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/deposits:
+    post:
+      tags: [deposits]
+      summary: Submit a deposit.
+      description: A pending deposit is created for the signed-in member, and the operation is limited to members.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DepositSubmission'
+            encoding:
+              proof:
+                contentType: image/jpeg, image/png, application/pdf
+      responses:
+        '200':
+          description: The earlier deposit for the same key was returned with its current status.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deposit'
+        '201':
+          description: The pending deposit was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deposit'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/MemberOnly'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '413':
+          $ref: '#/components/responses/MultipartTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [deposits]
+      summary: List my deposits.
+      description: The signed-in member's deposits are returned newest first, optionally filtered by status, and the operation is limited to members.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/DepositStatus'
+      responses:
+        '200':
+          description: The deposits were returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Deposit'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/MemberOnly'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/deposits/{id}/proof:
+    get:
+      tags: [deposits]
+      summary: Download a deposit proof.
+      description: The proof file is returned as a private attachment, and the operation is limited to the submitting member and the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/DepositId'
+      responses:
+        '200':
+          description: The proof file was returned.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+            X-Content-Type-Options:
+              schema:
+                type: string
+                example: nosniff
+            Content-Disposition:
+              schema:
+                type: string
+                example: attachment; filename="deposit-6f1c2f6e-3b53-4a39-9a55-0f0d8a4a8d11.pdf"
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/DepositNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/deposits:
+    get:
+      tags: [deposits]
+      summary: List all deposits.
+      description: Every member's deposits are returned newest first, optionally filtered by status, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/DepositStatus'
+      responses:
+        '200':
+          description: The deposits were returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Deposit'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/deposits/{id}/approve:
+    post:
+      tags: [deposits]
+      summary: Approve a deposit.
+      description: A pending deposit is verified with the confirmed payment date, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/DepositId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DepositApproval'
+            encoding:
+              proof:
+                contentType: image/jpeg, image/png, application/pdf
+      responses:
+        '200':
+          description: The deposit was verified.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deposit'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DepositNotFound'
+        '409':
+          $ref: '#/components/responses/AlreadyReviewed'
+        '413':
+          $ref: '#/components/responses/MultipartTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/deposits/{id}/reject:
+    post:
+      tags: [deposits]
+      summary: Reject a deposit.
+      description: A pending deposit is rejected with a reason, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/DepositId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepositRejection'
+            example:
+              reason: The amount does not match the transfer.
+      responses:
+        '200':
+          description: The deposit was rejected.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deposit'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/DepositNotFound'
+        '409':
+          $ref: '#/components/responses/AlreadyReviewed'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     bearerAuth:
@@ -433,6 +658,30 @@ components:
       schema:
         type: string
         format: uuid
+    DepositId:
+      name: id
+      in: path
+      required: true
+      description: The deposit ID.
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: A UUID that identifies this submission, scoped to the member.
+      schema:
+        type: string
+        format: uuid
+    DepositStatus:
+      name: status
+      in: query
+      required: false
+      description: Only deposits with this status are returned.
+      schema:
+        type: string
+        enum: [pending, verified, rejected]
   responses:
     MalformedJSON:
       description: The body was not valid JSON, had unknown fields or had trailing data.
@@ -524,6 +773,63 @@ components:
             error:
               code: NOT_PENDING
               message: Registration is not pending.
+    MultipartTooLarge:
+      description: The body exceeded 5 MiB or the proof exceeded 4 MiB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            body:
+              value:
+                error:
+                  code: PAYLOAD_TOO_LARGE
+                  message: Request body exceeds 5 MiB.
+            proof:
+              value:
+                error:
+                  code: PAYLOAD_TOO_LARGE
+                  message: Proof exceeds 4 MiB.
+    MemberOnly:
+      description: The signed-in user was not a member.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: FORBIDDEN
+              message: Member access is required.
+    DepositNotFound:
+      description: The deposit or its proof was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_FOUND
+              message: Deposit was not found.
+    AlreadyReviewed:
+      description: The deposit was already verified or rejected.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: ALREADY_REVIEWED
+              message: Deposit was already reviewed.
+    IdempotencyConflict:
+      description: The Idempotency-Key was already used with different input.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: IDEMPOTENCY_CONFLICT
+              message: Idempotency-Key was used with different input.
     Locked:
       description: The request was refused because the username or IP is locked.
       content:
@@ -634,6 +940,97 @@ components:
       properties:
         user:
           $ref: '#/components/schemas/User'
+    DepositSubmission:
+      type: object
+      additionalProperties: false
+      required: [amount, method, payment_date]
+      properties:
+        amount:
+          type: integer
+          minimum: 1000
+          maximum: 100000000
+          description: Whole IDR.
+        method:
+          type: string
+          enum: [bank_transfer, cash, e_wallet]
+        payment_date:
+          type: string
+          format: date
+          description: A date from 400 days before today through tomorrow in Asia/Jakarta.
+        note:
+          type: string
+          maxLength: 500
+        proof:
+          type: string
+          format: binary
+          description: A JPEG, PNG or PDF file of at most 4 MiB. Required for bank_transfer and e_wallet unless proof_sent_directly is true.
+        proof_sent_directly:
+          type: string
+          enum: ['true']
+          description: Set to true when the proof was sent directly to the admin. Not allowed with a file or with cash.
+    DepositApproval:
+      type: object
+      additionalProperties: false
+      required: [payment_date]
+      properties:
+        payment_date:
+          type: string
+          format: date
+          description: The confirmed payment date, from 400 days before through 1 day after the submission date in Asia/Jakarta.
+        proof:
+          type: string
+          format: binary
+          description: The proof file, required when an electronic deposit has no proof and not allowed when it already has one.
+    DepositRejection:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 500
+          description: The reason, after trimming.
+    Deposit:
+      type: object
+      required: [id, member_id, amount, method, payment_date, note, status, proof_status, submitted_at, confirmed_payment_date, reviewed_at, rejection_reason]
+      properties:
+        id:
+          type: string
+          format: uuid
+        member_id:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          description: Whole IDR.
+        method:
+          type: string
+          enum: [bank_transfer, cash, e_wallet]
+        payment_date:
+          type: string
+          format: date
+        note:
+          type: [string, 'null']
+        status:
+          type: string
+          enum: [pending, verified, rejected]
+        proof_status:
+          type: string
+          enum: [none, attached, awaiting_attachment]
+        submitted_at:
+          type: string
+          format: date-time
+        confirmed_payment_date:
+          type: [string, 'null']
+          format: date
+          description: Set when the deposit is verified.
+        reviewed_at:
+          type: [string, 'null']
+          format: date-time
+          description: When the deposit was reviewed.
+        rejection_reason:
+          type: [string, 'null']
     SignIn:
       type: object
       required: [access_token, session_hash, expires_at, user]
