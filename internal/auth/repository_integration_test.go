@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -66,13 +67,13 @@ func TestRegistrationLifecycle(t *testing.T) {
 	if _, err := r.Approve(ctx, first.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), adminID); !errors.Is(err, ErrNotPending) {
 		t.Fatalf("second approval error = %v", err)
 	}
-	if err := r.Reject(ctx, first.ID); !errors.Is(err, ErrNotPending) {
+	if err := r.Reject(ctx, first.ID, adminID); !errors.Is(err, ErrNotPending) {
 		t.Fatalf("reject of active error = %v", err)
 	}
-	if err := r.Reject(ctx, second.ID); err != nil {
+	if err := r.Reject(ctx, second.ID, adminID); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Reject(ctx, second.ID); !errors.Is(err, ErrNotFound) {
+	if err := r.Reject(ctx, second.ID, adminID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second rejection error = %v", err)
 	}
 	if _, err := r.Approve(ctx, "00000000-0000-4000-8000-0000000000ff", time.Now(), adminID); !errors.Is(err, ErrNotFound) {
@@ -100,7 +101,7 @@ func TestConcurrentReviewsProduceOneOutcome(t *testing.T) {
 			if i%2 == 0 {
 				_, err = r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), adminID)
 			} else {
-				err = r.Reject(ctx, pending.ID)
+				err = r.Reject(ctx, pending.ID, adminID)
 			}
 			switch {
 			case err == nil:
@@ -413,5 +414,185 @@ func TestPasswordChangesAndSignInsShareOneLockout(t *testing.T) {
 	}
 	if hash, err := r.PasswordHash(ctx, pending.ID); err != nil || !verifyPassword(hash, "correct horse") {
 		t.Fatal("a locked change altered the password")
+	}
+}
+
+func auditActions(t *testing.T, r Repository, ctx context.Context) []string {
+	t.Helper()
+	rows, err := r.pool.Query(ctx, "SELECT action FROM audit_events ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var actions []string
+	for rows.Next() {
+		var action string
+		if err := rows.Scan(&action); err != nil {
+			t.Fatal(err)
+		}
+		actions = append(actions, action)
+	}
+	return actions
+}
+
+func TestRegistrationDecisionsAndLifecycleChangesAreAudited(t *testing.T) {
+	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
+	approved, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rejected, err := r.CreatePending(ctx, NewUser{Username: "budi", PasswordHash: "hash", Name: "Budi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Approve(ctx, approved.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), adminID); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reject(ctx, rejected.ID, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SetJoinedPeriod(ctx, approved.ID, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), adminID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SetStatus(ctx, approved.ID, StatusInactive, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SetStatus(ctx, approved.ID, StatusActive, adminID); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"registration.approved", "registration.rejected", "member.joined_period_corrected", "member.deactivated", "member.reactivated"}
+	if got := auditActions(t, r, ctx); !slices.Equal(got, want) {
+		t.Fatalf("actions = %v, want %v", got, want)
+	}
+}
+
+func TestRepeatedAndFailedWritesCreateNoAuditEvent(t *testing.T) {
+	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
+	member, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Approve(ctx, member.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), adminID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Approve(ctx, member.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), adminID); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("second approval error = %v", err)
+	}
+	if err := r.Reject(ctx, member.ID, adminID); !errors.Is(err, ErrNotPending) {
+		t.Fatalf("reject of active error = %v", err)
+	}
+	if _, err := r.SetJoinedPeriod(ctx, member.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), adminID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SetStatus(ctx, member.ID, StatusActive, adminID); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditActions(t, r, ctx); !slices.Equal(got, []string{"registration.approved"}) {
+		t.Fatalf("actions = %v", got)
+	}
+}
+
+func TestOnlyAdminSignInsAreAudited(t *testing.T) {
+	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
+	member, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Approve(ctx, member.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), adminID); err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	if err := r.CreateSession(ctx, member.ID, digestOf(1), expires); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditActions(t, r, ctx); !slices.Equal(got, []string{"registration.approved"}) {
+		t.Fatalf("after a member sign-in: %v", got)
+	}
+	if err := r.CreateSession(ctx, adminID, digestOf(2), expires); err != nil {
+		t.Fatal(err)
+	}
+	var actor string
+	if err := r.pool.QueryRow(ctx, "SELECT actor_id FROM audit_events WHERE action = 'auth.signed_in'").Scan(&actor); err != nil || actor != adminID {
+		t.Fatalf("actor = %q, error = %v", actor, err)
+	}
+}
+
+func TestADeniedSignInCreatesNoAuditEvent(t *testing.T) {
+	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
+	if _, err := r.pool.Exec(ctx, "DELETE FROM user_sessions"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateSession(ctx, adminID, digestOf(3), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateSession(ctx, adminID, digestOf(3), time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("a duplicate session digest was accepted")
+	}
+	var n int
+	if err := r.pool.QueryRow(ctx, "SELECT count(*) FROM audit_events WHERE action = 'auth.signed_in'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("sign-in events = %d, error = %v", n, err)
+	}
+}
+
+func TestAFailedAuditWriteRollsBackEveryAuditedChange(t *testing.T) {
+	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
+	member := approvedMember(t, r, ctx, "andi", adminID)
+	toApprove, err := r.CreatePending(ctx, NewUser{Username: "budi", PasswordHash: "hash", Name: "Budi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toReject, err := r.CreatePending(ctx, NewUser{Username: "cici", PasswordHash: "hash", Name: "Cici"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CreateSession(ctx, member.ID, digestOf(1), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	adminSessions := liveSessions(t, r, ctx, adminID)
+	for _, statement := range []string{
+		`CREATE FUNCTION refuse_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit is unavailable'; END $$`,
+		"CREATE TRIGGER refuse_audit BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION refuse_audit()",
+	} {
+		if _, err := r.pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := r.Approve(ctx, toApprove.ID, november, adminID); err == nil {
+		t.Fatal("approval succeeded without an audit event")
+	}
+	if err := r.Reject(ctx, toReject.ID, adminID); err == nil {
+		t.Fatal("rejection succeeded without an audit event")
+	}
+	if _, err := r.SetStatus(ctx, member.ID, StatusInactive, adminID); err == nil {
+		t.Fatal("deactivation succeeded without an audit event")
+	}
+	if _, err := r.SetJoinedPeriod(ctx, member.ID, october, adminID); err == nil {
+		t.Fatal("correction succeeded without an audit event")
+	}
+	if err := r.CreateSession(ctx, adminID, digestOf(2), time.Now().Add(time.Hour)); err == nil {
+		t.Fatal("admin sign-in succeeded without an audit event")
+	}
+	var approveStatus string
+	var rejectedStillPending, memberChanges int
+	if err := r.pool.QueryRow(ctx, "SELECT status FROM users WHERE id = $1", toApprove.ID).Scan(&approveStatus); err != nil || approveStatus != StatusPending {
+		t.Fatalf("approval target = %q, error = %v", approveStatus, err)
+	}
+	if err := r.pool.QueryRow(ctx, "SELECT count(*) FROM users WHERE id = $1 AND status = 'pending'", toReject.ID).Scan(&rejectedStillPending); err != nil || rejectedStillPending != 1 {
+		t.Fatalf("rejection target rows = %d, error = %v", rejectedStillPending, err)
+	}
+	if err := r.pool.QueryRow(ctx, "SELECT count(*) FROM member_changes WHERE member_id IN ($1, $2)", toApprove.ID, member.ID).Scan(&memberChanges); err != nil || memberChanges != 1 {
+		t.Fatalf("member changes = %d, error = %v", memberChanges, err)
+	}
+	got, err := r.SessionUser(ctx, member.ID, digestOf(1))
+	if err != nil || got.Status != StatusActive || *got.JoinedPeriod != "2026-11" {
+		t.Fatalf("member = %+v, error = %v", got, err)
+	}
+	if n := liveSessions(t, r, ctx, adminID); n != adminSessions {
+		t.Fatalf("admin sessions = %d, want %d", n, adminSessions)
 	}
 }

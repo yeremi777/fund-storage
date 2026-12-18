@@ -38,7 +38,7 @@ type store interface {
 	ChangePassword(ctx context.Context, userID string, keep []byte, passwordHash string) error
 	Pending(ctx context.Context) ([]User, error)
 	Approve(ctx context.Context, id string, period time.Time, actorID string) (User, error)
-	Reject(ctx context.Context, id string) error
+	Reject(ctx context.Context, id, actorID string) error
 	SetJoinedPeriod(ctx context.Context, id string, period time.Time, actorID string) (User, error)
 	SetStatus(ctx context.Context, id, status, actorID string) (User, error)
 }
@@ -349,13 +349,13 @@ func (h Handler) setStatus(w http.ResponseWriter, r *http.Request, admin User) {
 	writeJSON(w, http.StatusOK, newUserBody(user))
 }
 
-func (h Handler) reject(w http.ResponseWriter, r *http.Request, _ User) {
+func (h Handler) reject(w http.ResponseWriter, r *http.Request, admin User) {
 	id := r.PathValue("id")
 	if !uuidPattern.MatchString(id) {
 		notFound(w)
 		return
 	}
-	if registrationError(w, h.store.Reject(r.Context(), id)) {
+	if registrationError(w, h.store.Reject(r.Context(), id, admin.ID)) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

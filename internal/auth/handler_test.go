@@ -229,7 +229,7 @@ func (f *fakeStore) SetStatus(_ context.Context, id, status, actorID string) (Us
 	return u.User, nil
 }
 
-func (f *fakeStore) Reject(_ context.Context, id string) error {
+func (f *fakeStore) Reject(_ context.Context, id, actorID string) error {
 	u := f.byID(id)
 	if u == nil {
 		return ErrNotFound
@@ -237,6 +237,7 @@ func (f *fakeStore) Reject(_ context.Context, id string) error {
 	if u.Status != StatusPending {
 		return ErrNotPending
 	}
+	f.actors = append(f.actors, actorID)
 	delete(f.users, u.Username)
 	return nil
 }
@@ -769,7 +770,7 @@ func TestApproveAndRejectErrors(t *testing.T) {
 
 func TestReject(t *testing.T) {
 	s := newFakeStore()
-	s.add("admin", RoleAdmin, StatusActive)
+	adminUser := s.add("admin", RoleAdmin, StatusActive)
 	pending := s.add("budi", RoleMember, StatusPending)
 	_, h := newTestHandler(s)
 	admin := signIn(t, h, "admin")
@@ -778,6 +779,9 @@ func TestReject(t *testing.T) {
 	}
 	if _, ok := s.users["budi"]; ok {
 		t.Fatal("the rejected registration still exists")
+	}
+	if !slices.Equal(s.actors, []string{adminUser.ID}) {
+		t.Fatalf("actors = %v", s.actors)
 	}
 	if w := do(t, h, "POST", "/api/v1/auth/register", `{"username":"budi","password":"correct horse","name":"Budi"}`); w.Code != 201 {
 		t.Fatalf("username was not freed = %d", w.Code)
