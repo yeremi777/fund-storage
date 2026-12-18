@@ -69,6 +69,8 @@ func TestContractDocumentsEveryResponseCode(t *testing.T) {
 		"GET /api/v1/admin/registrations":               "200,401,403,500",
 		"POST /api/v1/admin/registrations/{id}/approve": "200,400,401,403,404,409,413,422,500",
 		"POST /api/v1/admin/registrations/{id}/reject":  "204,401,403,404,409,500",
+		"PUT /api/v1/admin/members/{id}/joined-period":  "200,400,401,403,404,409,413,422,500",
+		"PUT /api/v1/admin/members/{id}/status":         "200,400,401,403,404,409,413,422,500",
 	} {
 		if got := strings.Join(documented[operation], ","); got != want {
 			t.Errorf("%s documents %s, the handler can return %s", operation, got, want)

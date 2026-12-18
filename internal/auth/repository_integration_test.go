@@ -24,10 +24,23 @@ func newRepository(t *testing.T) (Repository, context.Context) {
 	return NewRepository(pool), ctx
 }
 
+func newAdmin(t *testing.T, r Repository, ctx context.Context) string {
+	t.Helper()
+	if _, err := r.SeedAdmin(ctx, NewUser{Username: "boss", PasswordHash: testHash(), Name: "Boss"}); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := r.pool.QueryRow(ctx, "SELECT id FROM users WHERE role = 'admin'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
 func digestOf(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 
 func TestRegistrationLifecycle(t *testing.T) {
 	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
 	first, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"})
 	if err != nil || first.Status != StatusPending || first.Role != RoleMember || first.JoinedPeriod != nil {
 		t.Fatalf("first = %+v, error = %v", first, err)
@@ -46,11 +59,11 @@ func TestRegistrationLifecycle(t *testing.T) {
 	if err != nil || len(pending) != 2 || pending[0].ID != second.ID || pending[1].ID != first.ID {
 		t.Fatalf("pending = %+v, error = %v", pending, err)
 	}
-	approved, err := r.Approve(ctx, first.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	approved, err := r.Approve(ctx, first.ID, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), adminID)
 	if err != nil || approved.Status != StatusActive || approved.JoinedPeriod == nil || *approved.JoinedPeriod != "2026-11" {
 		t.Fatalf("approved = %+v, error = %v", approved, err)
 	}
-	if _, err := r.Approve(ctx, first.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); !errors.Is(err, ErrNotPending) {
+	if _, err := r.Approve(ctx, first.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), adminID); !errors.Is(err, ErrNotPending) {
 		t.Fatalf("second approval error = %v", err)
 	}
 	if err := r.Reject(ctx, first.ID); !errors.Is(err, ErrNotPending) {
@@ -62,7 +75,7 @@ func TestRegistrationLifecycle(t *testing.T) {
 	if err := r.Reject(ctx, second.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second rejection error = %v", err)
 	}
-	if _, err := r.Approve(ctx, "00000000-0000-4000-8000-0000000000ff", time.Now()); !errors.Is(err, ErrNotFound) {
+	if _, err := r.Approve(ctx, "00000000-0000-4000-8000-0000000000ff", time.Now(), adminID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown approval error = %v", err)
 	}
 	if _, err := r.CreatePending(ctx, NewUser{Username: "budi", PasswordHash: "hash", Name: "Budi"}); err != nil {
@@ -72,6 +85,7 @@ func TestRegistrationLifecycle(t *testing.T) {
 
 func TestConcurrentReviewsProduceOneOutcome(t *testing.T) {
 	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
 	pending, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "hash", Name: "Andi"})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +98,7 @@ func TestConcurrentReviewsProduceOneOutcome(t *testing.T) {
 			defer wg.Done()
 			var err error
 			if i%2 == 0 {
-				_, err = r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+				_, err = r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), adminID)
 			} else {
 				err = r.Reject(ctx, pending.ID)
 			}
@@ -108,11 +122,12 @@ func TestConcurrentReviewsProduceOneOutcome(t *testing.T) {
 
 func TestSessions(t *testing.T) {
 	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
 	pending, err := r.CreatePending(ctx, NewUser{Username: "andi", PasswordHash: "old-hash", Name: "Andi"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+	if _, err := r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), adminID); err != nil {
 		t.Fatal(err)
 	}
 	credential, err := r.Credentials(ctx, "andi")
@@ -361,6 +376,7 @@ func TestSeedAdminRefusesAUsernameUsedByAMember(t *testing.T) {
 
 func TestPasswordChangesAndSignInsShareOneLockout(t *testing.T) {
 	r, ctx := newRepository(t)
+	adminID := newAdmin(t, r, ctx)
 	h := NewHandler(r, testSecret)
 	handler := httpx.Handler(nil, nil, h.Register)
 	hash, err := hashPassword("correct horse")
@@ -371,7 +387,7 @@ func TestPasswordChangesAndSignInsShareOneLockout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+	if _, err := r.Approve(ctx, pending.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), adminID); err != nil {
 		t.Fatal(err)
 	}
 	session := signIn(t, handler, "andi")

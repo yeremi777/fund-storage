@@ -15,6 +15,8 @@ tags:
     description: The signed-in user.
   - name: registrations
     description: Admin review of pending registrations.
+  - name: members
+    description: Admin changes to an approved member.
 paths:
   /:
     get:
@@ -320,6 +322,88 @@ paths:
           $ref: '#/components/responses/NotPending'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/admin/members/{id}/joined-period:
+    put:
+      tags: [members]
+      summary: Correct a member's joining month.
+      description: The joining month of an active or inactive member is replaced without any cash movement, the month must be between 2000-01 and the current month and not after the month the first active period closed, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/MemberId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinedPeriodChange'
+            example:
+              joined_period: '2026-01'
+      responses:
+        '200':
+          description: The joining month was set, or was already set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/MemberNotFound'
+        '409':
+          $ref: '#/components/responses/NotApproved'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/members/{id}/status:
+    put:
+      tags: [members]
+      summary: Deactivate or reactivate a member.
+      description: A member is made inactive or active again under the same ID, every session of the member is ended on deactivation, the transition is dated by the server in Asia/Jakarta, and the operation is limited to the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - $ref: '#/components/parameters/MemberId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusChange'
+            example:
+              status: inactive
+      responses:
+        '200':
+          description: The status was set, or was already set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/MemberNotFound'
+        '409':
+          $ref: '#/components/responses/NotApproved'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
     bearerAuth:
@@ -338,6 +422,14 @@ components:
       in: path
       required: true
       description: The registration ID.
+      schema:
+        type: string
+        format: uuid
+    MemberId:
+      name: id
+      in: path
+      required: true
+      description: The member ID.
       schema:
         type: string
         format: uuid
@@ -402,6 +494,26 @@ components:
             error:
               code: NOT_FOUND
               message: Registration was not found.
+    MemberNotFound:
+      description: The member was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_FOUND
+              message: Member was not found.
+    NotApproved:
+      description: The registration is still pending.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: NOT_APPROVED
+              message: Registration is not approved.
     NotPending:
       description: The registration was already reviewed.
       content:
@@ -479,6 +591,23 @@ components:
           type: [string, 'null']
           pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'
           description: The first month the member owes dues, as YYYY-MM.
+    JoinedPeriodChange:
+      type: object
+      additionalProperties: false
+      required: [joined_period]
+      properties:
+        joined_period:
+          type: string
+          pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'
+          description: The first month the member owes dues, as YYYY-MM.
+    StatusChange:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [active, inactive]
     User:
       type: object
       required: [id, username, name, role, status, joined_period]

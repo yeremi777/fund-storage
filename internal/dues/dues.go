@@ -3,6 +3,7 @@ package dues
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -29,6 +30,7 @@ type Refund struct {
 
 type Input struct {
 	Joined   *Period
+	Away     []Span
 	Rates    Rates
 	Deposits []Deposit
 	Refunds  []Refund
@@ -62,6 +64,9 @@ func Calculate(in Input, month Period, cutoff time.Time) (Statement, error) {
 		for p := *in.Joined; !month.Before(p); p = p.Next() {
 			m := Month{Period: p}
 			charge, ok := in.Rates.For(p)
+			if in.away(p) {
+				charge, ok = 0, true
+			}
 			if ok {
 				m.Charge = &charge
 			} else {
@@ -81,6 +86,10 @@ func Calculate(in Input, month Period, cutoff time.Time) (Statement, error) {
 		st.Owed, st.Credit = &owed, &funds
 	}
 	return st, nil
+}
+
+func (in Input) away(p Period) bool {
+	return slices.ContainsFunc(in.Away, func(s Span) bool { return s.contains(p) })
 }
 
 func (m Month) RateMissing() bool { return m.Charge == nil }

@@ -76,11 +76,11 @@ func MigrationsDir() string {
 }
 
 // One goose action run against db with the given migrations directory.
-func Goose(t *testing.T, dir string, db config.Database, action string) ([]byte, error) {
+func Goose(t *testing.T, dir string, db config.Database, action ...string) ([]byte, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, "goose", "-dir", dir, "postgres", db.DSN(), action).CombinedOutput()
+	return exec.CommandContext(ctx, "goose", append([]string{"-dir", dir, "postgres", db.DSN()}, action...)...).CombinedOutput()
 }
 
 // A new test database with every product migration applied.

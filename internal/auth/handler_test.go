@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -46,15 +47,18 @@ type reservation struct {
 }
 
 type fakeStore struct {
-	users       map[string]*fakeUser
-	sessions    map[string]*fakeSession
-	order       []string
-	locked      *LockedError
-	remaining   int
-	reserved    []reservation
-	confirmed   []int64
-	credentials int
-	hashLookups int
+	users               map[string]*fakeUser
+	sessions            map[string]*fakeSession
+	order               []string
+	locked              *LockedError
+	remaining           int
+	reserved            []reservation
+	confirmed           []int64
+	credentials         int
+	hashLookups         int
+	actors              []string
+	firstDepartureMonth string
+	deactivateOnLogin   string
 }
 
 func newFakeStore() *fakeStore {
@@ -110,10 +114,17 @@ func (f *fakeStore) Credentials(_ context.Context, username string) (Credential,
 	if !ok {
 		return Credential{}, ErrNotFound
 	}
-	return Credential{User: u.User, PasswordHash: u.hash}, nil
+	credential := Credential{User: u.User, PasswordHash: u.hash}
+	if f.deactivateOnLogin == username {
+		u.Status = StatusInactive
+	}
+	return credential, nil
 }
 
 func (f *fakeStore) CreateSession(_ context.Context, userID string, digest []byte, expiresAt time.Time) error {
+	if u := f.byID(userID); u != nil && u.Status != StatusActive {
+		return ErrInactive
+	}
 	f.sessions[hex.EncodeToString(digest)] = &fakeSession{userID: userID, expires: expiresAt}
 	return nil
 }
@@ -162,7 +173,8 @@ func (f *fakeStore) Pending(context.Context) ([]User, error) {
 	return out, nil
 }
 
-func (f *fakeStore) Approve(_ context.Context, id string, period time.Time) (User, error) {
+func (f *fakeStore) Approve(_ context.Context, id string, period time.Time, actorID string) (User, error) {
+	f.actors = append(f.actors, actorID)
 	u := f.byID(id)
 	if u == nil {
 		return User{}, ErrNotFound
@@ -172,6 +184,48 @@ func (f *fakeStore) Approve(_ context.Context, id string, period time.Time) (Use
 	}
 	joined := period.Format("2006-01")
 	u.Status, u.JoinedPeriod = StatusActive, &joined
+	return u.User, nil
+}
+
+func (f *fakeStore) member(id string) (*fakeUser, error) {
+	u := f.byID(id)
+	switch {
+	case u == nil || u.Role == RoleAdmin:
+		return nil, ErrNotFound
+	case u.Status == StatusPending:
+		return nil, ErrNotApproved
+	}
+	return u, nil
+}
+
+func (f *fakeStore) SetJoinedPeriod(_ context.Context, id string, period time.Time, actorID string) (User, error) {
+	u, err := f.member(id)
+	if err != nil {
+		return User{}, err
+	}
+	joined := period.Format("2006-01")
+	if f.firstDepartureMonth != "" && joined > f.firstDepartureMonth {
+		return User{}, ErrAfterDeparture
+	}
+	f.actors = append(f.actors, actorID)
+	u.JoinedPeriod = &joined
+	return u.User, nil
+}
+
+func (f *fakeStore) SetStatus(_ context.Context, id, status, actorID string) (User, error) {
+	u, err := f.member(id)
+	if err != nil {
+		return User{}, err
+	}
+	f.actors = append(f.actors, actorID)
+	u.Status = status
+	if status == StatusInactive {
+		for _, session := range f.sessions {
+			if session.userID == u.ID {
+				session.revoked = true
+			}
+		}
+	}
 	return u.User, nil
 }
 
@@ -598,6 +652,8 @@ func TestAdminRoutesRequireAdmin(t *testing.T) {
 		{"GET", "/api/v1/admin/registrations"},
 		{"POST", "/api/v1/admin/registrations/" + pending.ID + "/approve"},
 		{"POST", "/api/v1/admin/registrations/" + pending.ID + "/reject"},
+		{"PUT", "/api/v1/admin/members/" + pending.ID + "/joined-period"},
+		{"PUT", "/api/v1/admin/members/" + pending.ID + "/status"},
 	} {
 		if w := do(t, h, route.method, route.path, "", member...); w.Code != 403 || errorCode(t, w) != "FORBIDDEN" {
 			t.Fatalf("%s %s as member = %d %s", route.method, route.path, w.Code, w.Body.String())
@@ -725,5 +781,198 @@ func TestReject(t *testing.T) {
 	}
 	if w := do(t, h, "POST", "/api/v1/auth/register", `{"username":"budi","password":"correct horse","name":"Budi"}`); w.Code != 201 {
 		t.Fatalf("username was not freed = %d", w.Code)
+	}
+}
+
+func TestApproveRecordsTheAdminAsActor(t *testing.T) {
+	s := newFakeStore()
+	admin := s.add("admin", RoleAdmin, StatusActive)
+	pending := s.add("budi", RoleMember, StatusPending)
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "admin")
+	if w := do(t, h, "POST", "/api/v1/admin/registrations/"+pending.ID+"/approve", "", session...); w.Code != 200 {
+		t.Fatalf("status = %d %s", w.Code, w.Body.String())
+	}
+	if len(s.actors) != 1 || s.actors[0] != admin.ID {
+		t.Fatalf("actors = %v", s.actors)
+	}
+}
+
+func TestJoinedPeriodCorrectionAcceptsMonthsFrom2000ThroughTheCurrentMonthOnly(t *testing.T) {
+	s := newFakeStore()
+	admin := s.add("admin", RoleAdmin, StatusActive)
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "admin")
+	for name, tc := range map[string]struct {
+		body   string
+		status int
+		joined any
+	}{
+		"earlier month": {`{"joined_period":"2026-01"}`, 200, "2026-01"},
+		"current month": {`{"joined_period":"2026-12"}`, 200, "2026-12"},
+		"first allowed": {`{"joined_period":"2000-01"}`, 200, "2000-01"},
+		"future month":  {`{"joined_period":"2027-01"}`, 422, nil},
+		"before 2000":   {`{"joined_period":"1999-12"}`, 422, nil},
+		"invalid month": {`{"joined_period":"2026-13"}`, 422, nil},
+		"date":          {`{"joined_period":"2026-12-01"}`, 422, nil},
+		"null":          {`{"joined_period":null}`, 422, nil},
+		"empty object":  {`{}`, 422, nil},
+		"unknown field": {`{"month":"2026-12"}`, 400, nil},
+		"malformed":     {`{"joined_period":`, 400, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			member := s.add(strings.ReplaceAll(name, " ", "")+"x", RoleMember, StatusActive)
+			w := do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/joined-period", tc.body, session...)
+			if w.Code != tc.status {
+				t.Fatalf("status = %d %s", w.Code, w.Body.String())
+			}
+			if tc.status == 200 {
+				if user := decode(t, w); user["joined_period"] != tc.joined || user["id"] != member.ID || user["status"] != "active" {
+					t.Fatalf("body = %s", w.Body.String())
+				}
+			} else if *member.JoinedPeriod != "2026-12" {
+				t.Fatal("a rejected correction changed the member")
+			}
+		})
+	}
+	if !slices.Equal(s.actors, []string{admin.ID, admin.ID, admin.ID}) {
+		t.Fatalf("actors = %v", s.actors)
+	}
+}
+
+func TestSetJoinedPeriodWorksForAnInactiveMember(t *testing.T) {
+	s := newFakeStore()
+	s.add("admin", RoleAdmin, StatusActive)
+	member := s.add("andi", RoleMember, StatusInactive)
+	joined := "2026-12"
+	member.JoinedPeriod = &joined
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "admin")
+	w := do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/joined-period", `{"joined_period":"2026-02"}`, session...)
+	if w.Code != 200 || decode(t, w)["status"] != "inactive" {
+		t.Fatalf("status = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSetJoinedPeriodMustNotPassTheFirstDeparture(t *testing.T) {
+	s := newFakeStore()
+	s.add("admin", RoleAdmin, StatusActive)
+	member := s.add("andi", RoleMember, StatusActive)
+	s.firstDepartureMonth = "2026-03"
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "admin")
+	if w := do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/joined-period", `{"joined_period":"2026-03"}`, session...); w.Code != 200 {
+		t.Fatalf("departure month = %d %s", w.Code, w.Body.String())
+	}
+	w := do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/joined-period", `{"joined_period":"2026-04"}`, session...)
+	if w.Code != 422 || errorCode(t, w) != "VALIDATION_FAILED" || *member.JoinedPeriod != "2026-03" {
+		t.Fatalf("after departure = %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminDeactivatesAndReactivatesAMember(t *testing.T) {
+	s := newFakeStore()
+	admin := s.add("admin", RoleAdmin, StatusActive)
+	member := s.add("andi", RoleMember, StatusActive)
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "admin")
+	w := do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/status", `{"status":"inactive"}`, session...)
+	if user := decode(t, w); w.Code != 200 || user["status"] != "inactive" || user["id"] != member.ID || user["joined_period"] != "2026-12" {
+		t.Fatalf("deactivate = %d %s", w.Code, w.Body.String())
+	}
+	w = do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/status", `{"status":"active"}`, session...)
+	if w.Code != 200 || decode(t, w)["status"] != "active" {
+		t.Fatalf("reactivate = %d %s", w.Code, w.Body.String())
+	}
+	if !slices.Equal(s.actors, []string{admin.ID, admin.ID}) {
+		t.Fatalf("actors = %v", s.actors)
+	}
+}
+
+func TestSetStatusRejectsInvalidValues(t *testing.T) {
+	s := newFakeStore()
+	s.add("admin", RoleAdmin, StatusActive)
+	member := s.add("andi", RoleMember, StatusActive)
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "admin")
+	for name, tc := range map[string]struct {
+		body   string
+		status int
+	}{
+		"pending":       {`{"status":"pending"}`, 422},
+		"unknown":       {`{"status":"banned"}`, 422},
+		"capitalized":   {`{"status":"Inactive"}`, 422},
+		"empty":         {`{"status":""}`, 422},
+		"missing":       {`{}`, 422},
+		"null":          {`{"status":null}`, 422},
+		"unknown field": {`{"state":"inactive"}`, 400},
+		"malformed":     {`{"status":`, 400},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/status", tc.body, session...)
+			if w.Code != tc.status || member.Status != StatusActive {
+				t.Fatalf("status = %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestMemberCommandsRefuseUnknownAdminAndPendingTargets(t *testing.T) {
+	s := newFakeStore()
+	admin := s.add("admin", RoleAdmin, StatusActive)
+	pending := s.add("budi", RoleMember, StatusPending)
+	_, h := newTestHandler(s)
+	session := signIn(t, h, "admin")
+	for name, tc := range map[string]struct {
+		id     string
+		status int
+		code   string
+	}{
+		"unknown id":           {"00000000-0000-4000-8000-0000000000ff", 404, "NOT_FOUND"},
+		"not a uuid":           {"not-a-uuid", 404, "NOT_FOUND"},
+		"the admin":            {admin.ID, 404, "NOT_FOUND"},
+		"pending registration": {pending.ID, 409, "NOT_APPROVED"},
+	} {
+		for command, body := range map[string]string{"joined-period": `{"joined_period":"2026-01"}`, "status": `{"status":"inactive"}`} {
+			t.Run(command+" "+name, func(t *testing.T) {
+				w := do(t, h, "PUT", "/api/v1/admin/members/"+tc.id+"/"+command, body, session...)
+				if w.Code != tc.status || errorCode(t, w) != tc.code {
+					t.Fatalf("status = %d %s", w.Code, w.Body.String())
+				}
+			})
+		}
+	}
+	if pending.Status != StatusPending || admin.Status != StatusActive {
+		t.Fatal("a rejected command changed a user")
+	}
+}
+
+func TestLoginRefusesASessionOnceTheMemberIsDeactivated(t *testing.T) {
+	s := newFakeStore()
+	s.add("andi", RoleMember, StatusActive)
+	s.deactivateOnLogin = "andi"
+	_, h := newTestHandler(s)
+	w := do(t, h, "POST", "/api/v1/auth/login", `{"username":"andi","password":"correct horse"}`)
+	if w.Code != 403 || errorCode(t, w) != "ACCOUNT_INACTIVE" || len(s.sessions) != 0 {
+		t.Fatalf("status = %d %s, sessions = %d", w.Code, w.Body.String(), len(s.sessions))
+	}
+}
+
+func TestDeactivationEndsEverySessionEvenAfterReactivation(t *testing.T) {
+	s := newFakeStore()
+	s.add("admin", RoleAdmin, StatusActive)
+	member := s.add("andi", RoleMember, StatusActive)
+	_, h := newTestHandler(s)
+	admin, old := signIn(t, h, "admin"), signIn(t, h, "andi")
+	for _, status := range []string{"inactive", "active"} {
+		if w := do(t, h, "PUT", "/api/v1/admin/members/"+member.ID+"/status", `{"status":"`+status+`"}`, admin...); w.Code != 200 {
+			t.Fatalf("%s = %d %s", status, w.Code, w.Body.String())
+		}
+	}
+	if w := do(t, h, "GET", "/api/v1/me", "", old...); w.Code != 401 || errorCode(t, w) != "UNAUTHENTICATED" {
+		t.Fatalf("old session = %d %s", w.Code, w.Body.String())
+	}
+	if w := do(t, h, "GET", "/api/v1/me", "", signIn(t, h, "andi")...); w.Code != 200 {
+		t.Fatalf("fresh session = %d", w.Code)
 	}
 }

@@ -21,6 +21,13 @@ func (p Period) Next() Period {
 	return Period{p.Year, p.Month + 1}
 }
 
+func (p Period) Prev() Period {
+	if p.Month == time.January {
+		return Period{p.Year - 1, time.December}
+	}
+	return Period{p.Year, p.Month - 1}
+}
+
 func (p Period) Before(q Period) bool { return p.index() < q.index() }
 
 func (p Period) index() int { return p.Year*12 + int(p.Month) }
