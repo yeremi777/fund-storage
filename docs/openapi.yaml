@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Fund Storage API
   version: 0.1.0
-  description: Shared savings ledger backend.
+  description: Shared savings ledger backend. Amounts are whole IDR integers; consumers must parse values outside their runtime's exact integer range without rounding.
 security: []
 tags:
   - name: root
@@ -16,7 +16,7 @@ tags:
   - name: registrations
     description: Admin review of pending registrations.
   - name: members
-    description: Admin changes to an approved member.
+    description: Approved members, statements and admin changes.
   - name: deposits
     description: Member deposit submission and admin verification with proof files.
   - name: expenses
@@ -595,7 +595,7 @@ paths:
         '404':
           $ref: '#/components/responses/DepositNotFound'
         '409':
-          $ref: '#/components/responses/AlreadyReviewed'
+          $ref: '#/components/responses/DepositApprovalConflict'
         '413':
           $ref: '#/components/responses/MultipartTooLarge'
         '422':
@@ -910,6 +910,76 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/members:
+    get:
+      tags: [members]
+      summary: List approved members.
+      description: Active and inactive members are returned by ID. Pending registrations are excluded.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      responses:
+        '200':
+          description: The members were returned.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MemberDirectoryEntry'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/members/{id}/statement:
+    get:
+      tags: [members]
+      summary: Member financial statement.
+      description: A member sees their own statement; the admin may see any approved member's statement. Another member receives 404. A past WIB day closes at the next local midnight; today uses the current snapshot.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: as_of
+          in: query
+          required: false
+          description: A WIB day from 2000-01-01 through today. An earlier day closes at the next local midnight.
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: The member statement was returned.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberStatement'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/MemberNotFound'
+        '409':
+          $ref: '#/components/responses/FinancialRangeExceeded'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /api/v1/status:
     get:
       tags: [status]
@@ -944,6 +1014,8 @@ paths:
                   $ref: '#/components/schemas/MemberStatus'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/FinancialRangeExceeded'
         '422':
           $ref: '#/components/responses/ValidationFailed'
         '500':
@@ -1015,6 +1087,8 @@ paths:
                 $ref: '#/components/schemas/LedgerStatement'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/FinancialRangeExceeded'
         '422':
           $ref: '#/components/responses/ValidationFailed'
         '500':
@@ -1067,6 +1141,8 @@ paths:
                 format: binary
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/FinancialRangeExceeded'
         '422':
           $ref: '#/components/responses/ValidationFailed'
         '500':
@@ -1213,6 +1289,16 @@ components:
             error:
               code: VALIDATION_FAILED
               message: A field is invalid.
+    FinancialRangeExceeded:
+      description: A financial result exceeds the supported integer range.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error:
+              code: FINANCIAL_RANGE_EXCEEDED
+              message: Financial result exceeds the supported range.
     Unauthenticated:
       description: The bearer token or session was missing, invalid, expired or revoked.
       content:
@@ -1310,6 +1396,23 @@ components:
             error:
               code: NOT_FOUND
               message: Deposit was not found.
+    DepositApprovalConflict:
+      description: The deposit was already reviewed or the financial result exceeds the integer range.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            reviewed:
+              value:
+                error:
+                  code: ALREADY_REVIEWED
+                  message: Deposit was already reviewed.
+            range:
+              value:
+                error:
+                  code: FINANCIAL_RANGE_EXCEEDED
+                  message: Financial result exceeds the supported range.
     AlreadyReviewed:
       description: The deposit was already verified or rejected.
       content:
@@ -1331,7 +1434,7 @@ components:
               code: IDEMPOTENCY_CONFLICT
               message: Idempotency-Key was used with different input.
     ExpenseConflict:
-      description: The balance does not cover the amount, or the Idempotency-Key was already used with different input.
+      description: The balance is insufficient, a financial result exceeds the integer range, or the Idempotency-Key conflicts.
       content:
         application/json:
           schema:
@@ -1347,8 +1450,13 @@ components:
                 error:
                   code: IDEMPOTENCY_CONFLICT
                   message: Idempotency-Key was used with different input.
+            range:
+              value:
+                error:
+                  code: FINANCIAL_RANGE_EXCEEDED
+                  message: Financial result exceeds the supported range.
     RefundConflict:
-      description: The registration is pending, the credit is unknown or too small, the balance is too small, or the Idempotency-Key was already used with different input.
+      description: The member or funds cannot support the refund, a financial result exceeds the integer range, or the Idempotency-Key conflicts.
       content:
         application/json:
           schema:
@@ -1379,6 +1487,11 @@ components:
                 error:
                   code: IDEMPOTENCY_CONFLICT
                   message: Idempotency-Key was used with different input.
+            range:
+              value:
+                error:
+                  code: FINANCIAL_RANGE_EXCEEDED
+                  message: Financial result exceeds the supported range.
     ExpenseProofNotFound:
       description: The expense or its proof was not found.
       content:
@@ -1871,6 +1984,82 @@ components:
           type: [string, 'null']
           pattern: '^[0-9]{1,40}$'
           description: The three bank fields are all set or all null.
+    MemberDirectoryEntry:
+      type: object
+      required: [id, name, status, joined_period]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, inactive]
+        joined_period:
+          type: string
+          pattern: '^\d{4}-\d{2}$'
+    MemberStatementMonth:
+      type: object
+      required: [period, charge, settled, outstanding]
+      properties:
+        period:
+          type: string
+          pattern: '^\d{4}-\d{2}$'
+        charge:
+          type: [integer, 'null']
+          format: int64
+          description: Null when no Dues rate covers the month.
+        settled:
+          type: [integer, 'null']
+          format: int64
+          description: Null from the first missing-rate month onward, even if this month's charge is known.
+        outstanding:
+          type: [integer, 'null']
+          format: int64
+          description: Null when settlement is unavailable after a missing-rate gap.
+    MemberStatement:
+      type: object
+      required: [member_id, currency, as_of, cutoff, period, calculation_status, total_verified_deposits, total_refunds, outstanding_total, credit, months]
+      properties:
+        member_id:
+          type: string
+          format: uuid
+        currency:
+          type: string
+          const: IDR
+        as_of:
+          type: string
+          format: date
+        cutoff:
+          type: string
+          format: date-time
+        period:
+          type: string
+          pattern: '^\d{4}-\d{2}$'
+        calculation_status:
+          type: string
+          enum: [known, rate_missing, history_unavailable]
+          description: Missing rates make totals unavailable. Unavailable legacy history also leaves months empty.
+        total_verified_deposits:
+          type: integer
+          format: int64
+        total_refunds:
+          type: integer
+          format: int64
+        outstanding_total:
+          type: [integer, 'null']
+          format: int64
+          description: Null for rate_missing or history_unavailable. Months before a rate gap can still have amounts.
+        credit:
+          type: [integer, 'null']
+          format: int64
+          description: Null for rate_missing or history_unavailable.
+        months:
+          type: array
+          description: Empty for history_unavailable; otherwise runs from joining through the calculation month.
+          items:
+            $ref: '#/components/schemas/MemberStatementMonth'
     MemberStatus:
       type: object
       required: [member_id, name, period, charge, settled, outstanding, status, reminder]

@@ -22,10 +22,13 @@ func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	defer tx.Rollback(ctx)
 	var s Snapshot
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&s.At); err != nil {
+		return Snapshot{}, err
+	}
 	index := map[string]int{}
-	if err := each(ctx, tx, "SELECT id, name FROM users WHERE role = 'member' AND status <> 'pending' ORDER BY id", func(rows pgx.Rows) error {
+	if err := each(ctx, tx, "SELECT id, name, status, to_char(joined_period, 'YYYY-MM') FROM users WHERE role = 'member' AND status <> 'pending' ORDER BY id", func(rows pgx.Rows) error {
 		var m Member
-		if err := rows.Scan(&m.ID, &m.Name); err != nil {
+		if err := rows.Scan(&m.ID, &m.Name, &m.Status, &m.JoinedPeriod); err != nil {
 			return err
 		}
 		index[m.ID] = len(s.Members)

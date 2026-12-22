@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/yeremi777/fund-storage/internal/auth"
+	"github.com/yeremi777/fund-storage/internal/dues"
 	"github.com/yeremi777/fund-storage/internal/httpx"
 	"github.com/yeremi777/fund-storage/internal/proof"
 )
@@ -317,6 +318,7 @@ func TestCreationOutcomesMapToErrors(t *testing.T) {
 		"credit unavailable":   {ErrCreditUnavailable, http.StatusConflict, "CREDIT_UNAVAILABLE"},
 		"insufficient credit":  {ErrInsufficientCredit, http.StatusConflict, "INSUFFICIENT_CREDIT"},
 		"insufficient balance": {ErrInsufficientBalance, http.StatusConflict, "INSUFFICIENT_BALANCE"},
+		"financial range":      {dues.ErrFinancialRange, http.StatusConflict, "FINANCIAL_RANGE_EXCEEDED"},
 		"unknown member":       {ErrNotFound, http.StatusNotFound, "NOT_FOUND"},
 		"pending registration": {ErrNotApproved, http.StatusConflict, "NOT_APPROVED"},
 		"database failure":     {errors.New("connection reset"), http.StatusInternalServerError, "INTERNAL_ERROR"},

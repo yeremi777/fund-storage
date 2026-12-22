@@ -4,6 +4,8 @@ package status
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +44,9 @@ func TestSnapshotFeedsTheAprilExample(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(snapshot.Members) != 1 || snapshot.Members[0].ID != alice || snapshot.Members[0].Status != "active" || snapshot.Members[0].JoinedPeriod != "2026-04" || snapshot.At.IsZero() {
+		t.Fatalf("member snapshot = %+v", snapshot.Members)
+	}
 	cutoff := time.Date(2026, time.April, 25, 12, 0, 0, 0, time.FixedZone("WIB", 7*60*60))
 	rows, err := Compute(snapshot, apr, cutoff, cutoff)
 	if err != nil || len(rows) != 1 {
@@ -50,5 +55,13 @@ func TestSnapshotFeedsTheAprilExample(t *testing.T) {
 	row := rows[0]
 	if row.MemberID != alice || row.Status != Partial || *row.Outstanding != 150000 || !*row.Reminder {
 		t.Fatalf("row = %+v", row)
+	}
+	w := get(NewRepository(pool), "/api/v1/members", "admin")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"`+alice+`"`) || strings.Contains(w.Body.String(), `"name":"Pending"`) {
+		t.Fatalf("directory = %d %s", w.Code, w.Body)
+	}
+	w = get(NewRepository(pool), "/api/v1/members/"+alice+"/statement?as_of=2026-04-25", "admin")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"outstanding_total":150000`) || !strings.Contains(w.Body.String(), `"credit":0`) {
+		t.Fatalf("statement = %d %s", w.Code, w.Body)
 	}
 }

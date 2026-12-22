@@ -168,8 +168,17 @@ func lockMember(ctx context.Context, tx pgx.Tx, memberID string) error {
 func confirmation(ctx context.Context, tx pgx.Tx) (time.Time, int64, error) {
 	var at time.Time
 	var balance int64
-	err := tx.QueryRow(ctx, `SELECT clock_timestamp(),
-		(SELECT COALESCE(SUM(amount), 0) FROM inflows)::bigint - (SELECT COALESCE(SUM(amount), 0) FROM outflows)::bigint`).Scan(&at, &balance)
+	var exceeded bool
+	err := tx.QueryRow(ctx, `WITH totals AS (
+		SELECT (SELECT COALESCE(SUM(amount), 0) FROM inflows) AS incoming,
+		       (SELECT COALESCE(SUM(amount), 0) FROM outflows) AS outgoing)
+		SELECT clock_timestamp(), incoming > 9223372036854775807::numeric OR outgoing > 9223372036854775807::numeric
+		       OR incoming - outgoing > 9223372036854775807::numeric OR incoming < outgoing,
+		       LEAST(9223372036854775807::numeric, GREATEST(0, incoming - outgoing))::bigint
+		FROM totals`).Scan(&at, &exceeded, &balance)
+	if err == nil && exceeded {
+		return time.Time{}, 0, dues.ErrFinancialRange
+	}
 	return at, balance, err
 }
 

@@ -2,10 +2,25 @@ package dues
 
 import (
 	"errors"
+	"math"
 	"reflect"
 	"testing"
 	"time"
 )
+
+func TestCalculateRejectsMoneyOverflow(t *testing.T) {
+	cutoff := wibTime(time.February, 28, 12, 0, 0)
+	for name, in := range map[string]Input{
+		"dues across months": {Joined: &jan, Rates: Rates{{jan, math.MaxInt64}}},
+		"verified deposits":  {Joined: &jan, Rates: Rates{{jan, 1}}, Deposits: []Deposit{verified(math.MaxInt64, cutoff.Add(-2*time.Hour)), verified(1, cutoff.Add(-time.Hour))}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Calculate(in, feb, cutoff); !errors.Is(err, ErrFinancialRange) {
+				t.Fatalf("range error = %v", err)
+			}
+		})
+	}
+}
 
 var (
 	jan = Period{2026, time.January}

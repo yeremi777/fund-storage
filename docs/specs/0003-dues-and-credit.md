@@ -10,6 +10,8 @@ Deposit submission and proof storage are specified in [0005](0005-deposit-verifi
 
 ## Inputs from existing specs
 
+- [Member directory and statements](0009-member-directory-and-statements.md) exposes this calculation through an authenticated Member statement and defines exact-integer range failures. It adds a read contract without changing allocation order or historical rules.
+
 - Use the approved Member's `joined_period` from [auth AC-7](0002-auth.md). The Admin and pending Registrations accrue no Dues. Chargeable months for an inactive Member follow [0004](0004-member-lifecycle.md), which overrides criterion 1 for months away.
 - Apply the [fund domain rules](0001-fund-domain.md) for historical rates, oldest-month-first settlement and Credit. An Expense changes the fund Balance independently of a Member's Dues.
 

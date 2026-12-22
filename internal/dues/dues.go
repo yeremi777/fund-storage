@@ -3,6 +3,7 @@ package dues
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -16,6 +17,14 @@ const (
 )
 
 var ErrInvalidInput = errors.New("invalid dues input")
+var ErrFinancialRange = errors.New("financial result exceeds int64 range")
+
+func AddMoney(a, b int64) (int64, error) {
+	if a < 0 || b < 0 || a > math.MaxInt64-b {
+		return 0, ErrFinancialRange
+	}
+	return a + b, nil
+}
 
 type Deposit struct {
 	Amount     int64
@@ -77,7 +86,10 @@ func Calculate(in Input, month Period, cutoff time.Time) (Statement, error) {
 				funds -= settled
 				outstanding := charge - settled
 				m.Settled, m.Outstanding = &settled, &outstanding
-				owed += outstanding
+				owed, err = AddMoney(owed, outstanding)
+				if err != nil {
+					return Statement{}, err
+				}
 			}
 			st.Months = append(st.Months, m)
 		}
@@ -106,7 +118,11 @@ func (in Input) fundsBefore(cutoff time.Time) (int64, error) {
 				return 0, fmt.Errorf("%w: verified deposit has no verification time", ErrInvalidInput)
 			}
 			if d.VerifiedAt.Before(cutoff) {
-				funds += d.Amount
+				var err error
+				funds, err = AddMoney(funds, d.Amount)
+				if err != nil {
+					return 0, err
+				}
 			}
 		case DepositPending, DepositRejected:
 		default:

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,25 @@ import (
 	"github.com/yeremi777/fund-storage/internal/database/dbtest"
 	"github.com/yeremi777/fund-storage/internal/dues"
 )
+
+func TestExpenseRejectsFinancialRangeOverflow(t *testing.T) {
+	f := newFixture(t)
+	for _, amount := range []int64{math.MaxInt64, 1} {
+		f.exec(`WITH d AS (
+			INSERT INTO deposits (member_id, idempotency_key, request_digest, amount, method, payment_date, status, proof_status, confirmed_payment_date, reviewer_id, reviewed_at)
+			VALUES ($1, gen_random_uuid(), decode(repeat('00', 32), 'hex'), 1000, 'cash', current_date, 'verified', 'none', current_date, $2, clock_timestamp()) RETURNING id)
+			INSERT INTO inflows (deposit_id, member_id, amount, confirmed_at) SELECT id, $1, $3, clock_timestamp() FROM d`, f.alice, f.admin, amount)
+	}
+	if _, _, err := f.expense(f.key(1), 1); !errors.Is(err, dues.ErrFinancialRange) {
+		t.Fatalf("expense error = %v", err)
+	}
+	if f.count(t, "SELECT count(*) FROM outflows") != 0 {
+		t.Fatal("overflow created an outflow")
+	}
+	if f.count(t, "SELECT count(*) FROM expenses") != 0 || f.count(t, "SELECT count(*) FROM audit_events") != 0 {
+		t.Fatal("overflow consumed the key or recorded an audit event")
+	}
+}
 
 type fixture struct {
 	t       *testing.T
