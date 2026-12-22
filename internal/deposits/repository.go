@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yeremi777/fund-storage/internal/database"
+	"github.com/yeremi777/fund-storage/internal/dues"
 	"github.com/yeremi777/fund-storage/internal/proof"
 )
 
@@ -106,6 +107,13 @@ func (r Repository) Approve(ctx context.Context, id, reviewerID string, a Approv
 	return r.review(ctx, id, true, func(tx pgx.Tx, d Deposit) (Deposit, error) {
 		if err := d.checkApproval(a); err != nil {
 			return Deposit{}, err
+		}
+		var exceeded bool
+		if err := tx.QueryRow(ctx, "SELECT COALESCE(SUM(amount), 0) > 9223372036854775807::numeric - $1::numeric FROM inflows", d.Amount).Scan(&exceeded); err != nil {
+			return Deposit{}, err
+		}
+		if exceeded {
+			return Deposit{}, dues.ErrFinancialRange
 		}
 		if a.Proof != nil {
 			if err := insertProof(ctx, tx, id, *a.Proof); err != nil {

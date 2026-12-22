@@ -22,6 +22,10 @@ Show monthly settlement and Deposit review separately. A pending Deposit has no 
 
 Notification delivery, analytics dashboards and audit data export.
 
+## Settled destination-account clarification
+
+`settings_changes` stores complete settings snapshots. The greatest sequence is current; older rows are history, not additional selectable accounts. `account_holder` is the registered recipient name alongside `bank_name` and `account_number`. There is zero or one configured destination, with all three fields either null or set. No active flag or separate bank-account table is required. Changing the destination does not associate it with a Deposit or change a financial calculation. Historical reminder calculations still use the settings known at the cutoff. See [Member directory and statements AC-1](0009-member-directory-and-statements.md) for acceptance cases.
+
 ## Verification
 
 At implementation run `make test`, `go test -race ./...` and `make test-integration`. Exercise the April example, a complete inactive month, a missing-rate gap followed by a known rate, a historical correction, WIB midnight, a reminder-day change and leading zeros in account numbers. Verify identical rate retries, rejection of a past overwrite, rollback of a failed audited mutation and role-based audit access. Fetch two audit pages with equal timestamps and confirm their IDs are disjoint.

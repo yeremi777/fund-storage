@@ -1,10 +1,19 @@
 package ledger
 
 import (
+	"math"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestBuildFlagsFinancialOverflow(t *testing.T) {
+	entries := []Entry{deposit(1, alice, "2026-04-01T10:00:00+07:00", "2026-04-01", math.MaxInt64), deposit(2, alice, "2026-04-02T10:00:00+07:00", "2026-04-02", 1)}
+	st := Build(entries, at("2026-04-03T00:00:00+07:00"), Filter{})
+	if !st.RangeExceeded {
+		t.Fatalf("overflow statement = %+v", st)
+	}
+}
 
 const (
 	alice = "00000000-0000-4000-8000-000000000001"

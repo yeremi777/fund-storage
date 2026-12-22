@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,6 +16,17 @@ import (
 	"github.com/yeremi777/fund-storage/internal/auth"
 	"github.com/yeremi777/fund-storage/internal/httpx"
 )
+
+func TestFinancialRangeRejectsLedgerAndReports(t *testing.T) {
+	source := &fakeSource{entries: []Entry{deposit(1, alice, "2026-04-01T10:00:00+07:00", "2026-04-01", math.MaxInt64), deposit(2, alice, "2026-04-02T10:00:00+07:00", "2026-04-02", 1)}, at: testNow}
+	h := newServer(source)
+	for _, path := range []string{"/api/v1/ledger", "/api/v1/reports?format=pdf", "/api/v1/reports?format=xlsx"} {
+		w := get(h, path, "alice")
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "FINANCIAL_RANGE_EXCEEDED") {
+			t.Fatalf("%s = %d %s", path, w.Code, w.Body)
+		}
+	}
+}
 
 var users = map[string]auth.User{
 	"alice": {ID: alice, Username: "alice", Role: auth.RoleMember, Status: auth.StatusActive},

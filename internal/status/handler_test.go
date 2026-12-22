@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,7 +31,7 @@ func require(next func(http.ResponseWriter, *http.Request, auth.User)) http.Hand
 			httpx.WriteError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "Valid bearer token and x-session-hash are required.")
 			return
 		}
-		next(w, r, auth.User{ID: "u", Role: role})
+		next(w, r, auth.User{ID: "11111111-1111-1111-1111-111111111111", Role: role})
 	}
 }
 
@@ -58,6 +59,94 @@ func TestStatusDefaultsToTheCurrentWIBMonthAndReturnsTheRows(t *testing.T) {
 	want := `[{"member_id":"m1","name":"Member m1","period":"2026-04","charge":200000,"settled":50000,"outstanding":150000,"status":"partial","reminder":true}]`
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestMemberDirectoryIncludesInactiveAndExcludesPending(t *testing.T) {
+	s := Snapshot{Members: []Member{{ID: "b", Name: "B", Status: auth.StatusInactive, JoinedPeriod: "2026-01"}, {ID: "a", Name: "A", Status: auth.StatusActive, JoinedPeriod: "2026-02"}}}
+	w := get(fakeStore{snapshot: s}, "/api/v1/members", auth.RoleMember)
+	want := `[{"id":"a","name":"A","status":"active","joined_period":"2026-02"},{"id":"b","name":"B","status":"inactive","joined_period":"2026-01"}]`
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want || w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("directory status %d body %s", w.Code, w.Body)
+	}
+	if w := get(fakeStore{}, "/api/v1/members", auth.RoleMember); strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Fatalf("empty directory %s", w.Body)
+	}
+}
+
+func TestMemberStatementShowsCreditAndProtectsOtherMembers(t *testing.T) {
+	s := Snapshot{At: at(time.February, 10, 12, 0), Members: []Member{member("11111111-1111-1111-1111-111111111111", []dues.Change{approved(jan, at(time.January, 1, 0, 1))}, verified(500000, at(time.January, 5, 9, 0)))}, Rates: []RateRecord{rate(jan, 200000, at(time.January, 1, 0, 0))}}
+	w := get(fakeStore{snapshot: s}, "/api/v1/members/11111111-1111-1111-1111-111111111111/statement", auth.RoleMember)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"outstanding_total":0`) || !strings.Contains(w.Body.String(), `"credit":100000`) || !strings.Contains(w.Body.String(), `"total_verified_deposits":500000`) {
+		t.Fatalf("statement status %d body %s", w.Code, w.Body)
+	}
+	if w := get(fakeStore{snapshot: s}, "/api/v1/members/22222222-2222-2222-2222-222222222222/statement", auth.RoleMember); w.Code != http.StatusNotFound {
+		t.Fatalf("other member status %d body %s", w.Code, w.Body)
+	}
+	if w := get(fakeStore{snapshot: s}, "/api/v1/members/11111111-1111-1111-1111-111111111111/statement?as_of=2026-01-31", auth.RoleMember); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"credit":300000`) {
+		t.Fatalf("historical statement status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestMemberStatementRejectsOverflow(t *testing.T) {
+	s := Snapshot{At: at(time.January, 10, 12, 0), Members: []Member{member("11111111-1111-1111-1111-111111111111", []dues.Change{approved(jan, at(time.January, 1, 0, 1))}, verified(math.MaxInt64, at(time.January, 5, 9, 0)), verified(1, at(time.January, 6, 9, 0)))}, Rates: []RateRecord{rate(jan, 1, at(time.January, 1, 0, 0))}}
+	w := get(fakeStore{snapshot: s}, "/api/v1/members/11111111-1111-1111-1111-111111111111/statement", auth.RoleMember)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"FINANCIAL_RANGE_EXCEEDED"`) {
+		t.Fatalf("overflow status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestMemberStatementMissingRateAndHistoricalApproval(t *testing.T) {
+	s := Snapshot{At: at(time.February, 10, 12, 0), Members: []Member{member("11111111-1111-1111-1111-111111111111", []dues.Change{approved(jan, at(time.January, 2, 9, 0))}, verified(500000, at(time.January, 5, 9, 0)))}, Rates: []RateRecord{rate(feb, 200000, at(time.February, 1, 0, 0))}}
+	w := get(fakeStore{snapshot: s}, "/api/v1/members/11111111-1111-1111-1111-111111111111/statement", auth.RoleMember)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"calculation_status":"rate_missing"`) || !strings.Contains(w.Body.String(), `"credit":null`) {
+		t.Fatalf("missing rate status %d body %s", w.Code, w.Body)
+	}
+	w = get(fakeStore{snapshot: s}, "/api/v1/members/11111111-1111-1111-1111-111111111111/statement?as_of=2026-01-01", auth.RoleMember)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("before approval status %d body %s", w.Code, w.Body)
+	}
+}
+
+func TestMemberStatementPreservesCreditWhenInactive(t *testing.T) {
+	id := "11111111-1111-1111-1111-111111111111"
+	s := Snapshot{At: at(time.March, 10, 12, 0), Members: []Member{{ID: id, Status: auth.StatusInactive, JoinedPeriod: "2026-01", Changes: []dues.Change{approved(jan, at(time.January, 1, 0, 1)), {Kind: dues.ChangeDeactivated, At: at(time.February, 10, 9, 0)}}, Deposits: []dues.Deposit{verified(500000, at(time.January, 5, 9, 0))}}}, Rates: []RateRecord{rate(jan, 200000, at(time.January, 1, 0, 0))}}
+	w := get(fakeStore{snapshot: s}, "/api/v1/members/"+id+"/statement", auth.RoleAdmin)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"credit":100000`) || !strings.Contains(w.Body.String(), `"period":"2026-03","charge":0`) {
+		t.Fatalf("inactive statement = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMemberStatementReportsUnavailableLegacyHistory(t *testing.T) {
+	id := "11111111-1111-1111-1111-111111111111"
+	s := Snapshot{At: at(time.March, 10, 12, 0), Members: []Member{member(id, []dues.Change{{Kind: dues.ChangeBaseline, At: at(time.February, 1, 12, 0), Joined: jan}}, verified(100000, at(time.January, 10, 9, 0)))}}
+	w := get(fakeStore{snapshot: s}, "/api/v1/members/"+id+"/statement?as_of=2026-01-31", auth.RoleAdmin)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"calculation_status":"history_unavailable"`) || !strings.Contains(w.Body.String(), `"total_verified_deposits":100000`) || !strings.Contains(w.Body.String(), `"months":[]`) {
+		t.Fatalf("legacy statement = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMemberStatementAcceptsUppercaseUUID(t *testing.T) {
+	id := "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	s := Snapshot{At: at(time.January, 10, 12, 0), Members: []Member{member(id, []dues.Change{approved(jan, at(time.January, 1, 0, 1))})}, Rates: []RateRecord{rate(jan, 1, at(time.January, 1, 0, 0))}}
+	w := get(fakeStore{snapshot: s}, "/api/v1/members/AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA/statement", auth.RoleAdmin)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"member_id":"`+id+`"`) {
+		t.Fatalf("uppercase ID = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMemberStatementRejectsInvalidSelectors(t *testing.T) {
+	s := Snapshot{At: at(time.January, 10, 12, 0)}
+	for _, path := range []string{
+		"/api/v1/members/invalid/statement",
+		"/api/v1/members/11111111-1111-1111-1111-111111111111/statement?as_of=2026-02-01",
+		"/api/v1/members/11111111-1111-1111-1111-111111111111/statement?as_of=1999-12-31",
+		"/api/v1/members/11111111-1111-1111-1111-111111111111/statement?as_of=2026-01-99",
+	} {
+		w := get(fakeStore{snapshot: s}, path, auth.RoleAdmin)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), `"code":"VALIDATION_FAILED"`) {
+			t.Fatalf("%s = %d %s", path, w.Code, w.Body)
+		}
 	}
 }
 

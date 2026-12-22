@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yeremi777/fund-storage/internal/auth"
+	"github.com/yeremi777/fund-storage/internal/dues"
 	"github.com/yeremi777/fund-storage/internal/formdata"
 	"github.com/yeremi777/fund-storage/internal/httpx"
 	"github.com/yeremi777/fund-storage/internal/proof"
@@ -156,6 +157,7 @@ func requestError(w http.ResponseWriter, err error) bool {
 		{ErrCreditUnavailable, http.StatusConflict, "CREDIT_UNAVAILABLE", "Credit is unavailable until every Dues rate is known."},
 		{ErrInsufficientCredit, http.StatusConflict, "INSUFFICIENT_CREDIT", "Refund exceeds the available Credit."},
 		{ErrInsufficientBalance, http.StatusConflict, "INSUFFICIENT_BALANCE", "Amount exceeds the Balance."},
+		{dues.ErrFinancialRange, http.StatusConflict, "FINANCIAL_RANGE_EXCEEDED", "Financial result exceeds the supported range."},
 		{ErrIdempotencyConflict, http.StatusConflict, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was used with different input."},
 	} {
 		if errors.Is(err, c.err) {

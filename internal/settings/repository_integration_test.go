@@ -74,6 +74,25 @@ func TestUpdateKeepsLeadingZerosAndMergesLaterPatches(t *testing.T) {
 	}
 }
 
+func TestLatestDestinationReplacesTheDisplayedAccount(t *testing.T) {
+	f := newFixture(t)
+	for _, account := range []string{
+		`{"bank_name":"BCA","account_holder":"A","account_number":"00123"}`,
+		`{"bank_name":"BNI","account_holder":"B","account_number":"00456"}`,
+	} {
+		if _, err := f.repo.Update(f.ctx, f.admin, patch(t, account)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current, err := f.repo.Current(f.ctx)
+	if err != nil || *current.BankName != "BNI" || *current.AccountHolder != "B" || *current.AccountNumber != "00456" {
+		t.Fatalf("current destination = %+v, error = %v", current, err)
+	}
+	if n := f.count(t, "SELECT count(*) FROM settings_changes"); n != 2 {
+		t.Fatalf("history rows = %d", n)
+	}
+}
+
 func TestUnchangedAndInvalidPatchesWriteNothing(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.repo.Update(f.ctx, f.admin, patch(t, `{"reminder_day":1}`)); err != nil {

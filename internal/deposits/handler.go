@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yeremi777/fund-storage/internal/auth"
+	"github.com/yeremi777/fund-storage/internal/dues"
 	"github.com/yeremi777/fund-storage/internal/formdata"
 	"github.com/yeremi777/fund-storage/internal/httpx"
 	"github.com/yeremi777/fund-storage/internal/proof"
@@ -240,6 +241,8 @@ func reviewError(w http.ResponseWriter, err error) bool {
 		notFound(w)
 	case errors.Is(err, ErrAlreadyReviewed):
 		httpx.WriteError(w, http.StatusConflict, "ALREADY_REVIEWED", "Deposit was already reviewed.")
+	case errors.Is(err, dues.ErrFinancialRange):
+		httpx.WriteError(w, http.StatusConflict, "FINANCIAL_RANGE_EXCEEDED", "Financial result exceeds the supported range.")
 	default:
 		return requestError(w, err)
 	}

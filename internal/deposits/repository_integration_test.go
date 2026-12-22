@@ -7,14 +7,41 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yeremi777/fund-storage/internal/database/dbtest"
+	"github.com/yeremi777/fund-storage/internal/dues"
 	"github.com/yeremi777/fund-storage/internal/proof"
 )
+
+func TestApprovalRejectsFundRangeOverflow(t *testing.T) {
+	f := newFixture(t)
+	s := f.submission(t, fields(nil))
+	d, _, err := f.submit(f.members[0], f.key(1), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.pool.Exec(f.ctx, `WITH d AS (
+		INSERT INTO deposits (member_id, idempotency_key, request_digest, amount, method, payment_date, status, proof_status, confirmed_payment_date, reviewer_id, reviewed_at)
+		VALUES ($1, gen_random_uuid(), decode(repeat('00', 32), 'hex'), 1000, 'cash', current_date, 'verified', 'none', current_date, $2, clock_timestamp()) RETURNING id)
+		INSERT INTO inflows (deposit_id, member_id, amount, confirmed_at) SELECT id, $1, $3, clock_timestamp() FROM d`, f.members[0], f.admin, int64(math.MaxInt64-500))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.repo.Approve(f.ctx, d.ID, f.admin, approval(t, nil)); !errors.Is(err, dues.ErrFinancialRange) {
+		t.Fatalf("approval error = %v", err)
+	}
+	if f.count(t, "SELECT count(*) FROM inflows") != 1 {
+		t.Fatal("overflow approval added an inflow")
+	}
+	if f.count(t, "SELECT count(*) FROM audit_events") != 0 || f.count(t, "SELECT count(*) FROM deposits WHERE status = 'pending'") != 1 {
+		t.Fatal("overflow approval changed the review state")
+	}
+}
 
 type fixture struct {
 	repo    Repository

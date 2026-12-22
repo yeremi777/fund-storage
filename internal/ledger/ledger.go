@@ -3,6 +3,7 @@ package ledger
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 )
@@ -42,12 +43,13 @@ type Filter struct {
 }
 
 type Statement struct {
-	Cutoff  time.Time
-	Filter  Filter
-	Closing int64
-	Inflow  int64
-	Outflow int64
-	Entries []Entry
+	Cutoff        time.Time
+	Filter        Filter
+	Closing       int64
+	Inflow        int64
+	Outflow       int64
+	Entries       []Entry
+	RangeExceeded bool
 }
 
 func (e Entry) LedgerID() string {
@@ -73,9 +75,18 @@ func Build(entries []Entry, cutoff time.Time, f Filter) Statement {
 	})
 	st := Statement{Cutoff: cutoff, Filter: f, Entries: []Entry{}}
 	for _, e := range posted {
-		st.Closing += e.Inflow - e.Outflow
+		if e.Inflow < 0 || e.Outflow < 0 || e.Inflow > math.MaxInt64-st.Closing || e.Outflow > st.Closing+e.Inflow {
+			st.RangeExceeded = true
+			return st
+		}
+		st.Closing += e.Inflow
+		st.Closing -= e.Outflow
 		e.Balance = st.Closing
 		if f.matches(e) {
+			if e.Inflow > math.MaxInt64-st.Inflow || e.Outflow > math.MaxInt64-st.Outflow {
+				st.RangeExceeded = true
+				return st
+			}
 			st.Entries = append(st.Entries, e)
 			st.Inflow += e.Inflow
 			st.Outflow += e.Outflow

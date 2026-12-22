@@ -35,6 +35,8 @@ A verified Deposit increases the Balance once. An Expense or Refund decreases it
 Run the worked cases in the linked specs with `make test` and `make test-integration` during implementation.
 
 ## Out of scope
+
+[Member directory and statements](0009-member-directory-and-statements.md) defines the Member directory, Member statement and API acceptance requirements. Its HTTP and PostgreSQL integration checks cover the added behavior.
 - Cloud deployment, Neon migration, monitoring and backups.
 - A separate non-owner database role for the API.
 - Payment gateways and automatic bank checks.

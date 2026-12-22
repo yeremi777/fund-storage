@@ -159,7 +159,12 @@ func (h Handler) statement(w http.ResponseWriter, r *http.Request) (Statement, b
 	if closed != nil {
 		cutoff = *closed
 	}
-	return Build(snap.Entries, cutoff, filter), true
+	statement := Build(snap.Entries, cutoff, filter)
+	if statement.RangeExceeded {
+		httpx.WriteError(w, http.StatusConflict, "FINANCIAL_RANGE_EXCEEDED", "Financial result exceeds the supported range.")
+		return Statement{}, false
+	}
+	return statement, true
 }
 
 // The cutoff is set only for a closed past day.

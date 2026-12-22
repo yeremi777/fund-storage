@@ -20,11 +20,13 @@ const (
 )
 
 type Member struct {
-	ID       string
-	Name     string
-	Changes  []dues.Change
-	Deposits []dues.Deposit
-	Refunds  []dues.Refund
+	ID           string
+	Name         string
+	Status       string
+	JoinedPeriod string
+	Changes      []dues.Change
+	Deposits     []dues.Deposit
+	Refunds      []dues.Refund
 }
 
 // A stored rate entry with the instant it was recorded.
@@ -41,6 +43,7 @@ type ReminderRecord struct {
 
 // Everything a statement is computed from; each list is in the order it was recorded.
 type Snapshot struct {
+	At        time.Time
 	Members   []Member
 	Rates     []RateRecord
 	Reminders []ReminderRecord

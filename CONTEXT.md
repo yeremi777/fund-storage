@@ -52,6 +52,10 @@ _Avoid_: notification, alert
 An append-only record of one confirmed administrative or sign-in action, with its actor, target and time.
 _Avoid_: log entry, activity
 
+**Destination account**:
+The bank account whose details the Admin currently gives Members for sending money to the fund.
+_Avoid_: Member account, User account
+
 ## Relationships
 
 - Every **Member** and the **Admin** is exactly one **User**
@@ -60,6 +64,7 @@ _Avoid_: log entry, activity
 - Verified **Deposits** settle a **Member's** oldest unpaid **Dues** first; what remains is **Credit**
 - A **Refund** belongs to exactly one **Member** and never exceeds that **Member's** **Credit**
 - An **Expense** belongs to no **Member**
+- The fund has zero or one current **Destination account**; its account holder is the recipient named on that bank account
 
 ## Example dialogue
 
@@ -72,3 +77,4 @@ _Avoid_: log entry, activity
 
 - "payment" and "deposit" both named a Member's contribution. Resolved: **Deposit** is the term; payment method and payment date are attributes of a **Deposit**.
 - "user" named both the login identity and the saver. Resolved: a **User** is the sign-in identity; a **Member** is a **User** with the member role, and the **Admin** is a **User** that is not a **Member**.
+- "account holder" was confused with a Member or an active bank-account record. Resolved: it is the recipient name on the **Destination account**; a **Deposit** identifies its **Member** without identifying a receiving bank account.
