@@ -1,6 +1,10 @@
 package config
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,6 +27,34 @@ func env(overrides map[string]*string) func(string) (string, bool) {
 
 func ptr(s string) *string { return &s }
 
+func TestMakeMigrateStatusUsesQuotedDatabaseURL(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	makefile := filepath.Join(filepath.Dir(file), "..", "..", "Makefile")
+	dir := t.TempDir()
+	url := "postgresql://db_user:p$word@example.invalid/fund?sslmode=require"
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("DATABASE_URL=\""+url+"\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	capture := filepath.Join(dir, "connection-argument")
+	stub := "#!/bin/sh\nprintf '%s' \"$4\" > \"$GOOSE_CAPTURE\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "goose"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("make", "-s", "-f", makefile, "migrate-status")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "GOOSE_CAPTURE=" + capture}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("make migrate-status: %v: %s", err, out)
+	}
+	got, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != url {
+		t.Fatalf("goose connection argument = %q, want %q", got, url)
+	}
+}
+
 func TestLoadDefaults(t *testing.T) {
 	got, err := Load(env(nil))
 	if err != nil {
@@ -31,6 +63,22 @@ func TestLoadDefaults(t *testing.T) {
 	want := Database{Host: "127.0.0.1", Port: 5432, Name: "fund_storage", User: "postgres", SSLMode: "disable"}
 	if got.Port != 8080 || got.Database != want || string(got.JWTSecret) != strings.Repeat("s", 32) {
 		t.Fatalf("got = %+v", got)
+	}
+}
+
+func TestDatabaseURLWhenDBFieldsAreIncomplete(t *testing.T) {
+	url := "postgresql://db_user:secret@example.com/fund?sslmode=require"
+	got, err := LoadDatabase(env(map[string]*string{"DATABASE_URL": ptr(url), "DB_HOST": nil}))
+	if err != nil || got.DSN() != url {
+		t.Fatalf("database URL was not selected: %v", err)
+	}
+}
+
+func TestDBFieldsTakePrecedenceOverDatabaseURL(t *testing.T) {
+	url := "postgresql://db_user:secret@example.com/fund?sslmode=require"
+	got, err := LoadDatabase(env(map[string]*string{"DATABASE_URL": ptr(url)}))
+	if err != nil || got.Host != "127.0.0.1" || got.URL != "" {
+		t.Fatalf("database fields were not selected: %v", err)
 	}
 }
 

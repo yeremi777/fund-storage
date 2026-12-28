@@ -24,7 +24,13 @@ const prefix = "test_fund_storage_"
 // An empty, uniquely named database that is dropped after the test.
 func Create(t *testing.T) (*pgxpool.Pool, config.Database) {
 	t.Helper()
-	db, err := config.LoadDatabase(os.LookupEnv)
+	// Integration tests create and drop databases, so never use DATABASE_URL.
+	db, err := config.LoadDatabase(func(key string) (string, bool) {
+		if key == "DATABASE_URL" {
+			return "", false
+		}
+		return os.LookupEnv(key)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

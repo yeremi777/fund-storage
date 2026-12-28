@@ -13,6 +13,7 @@ type Config struct {
 }
 
 type Database struct {
+	URL      string
 	Host     string
 	Port     int
 	Name     string
@@ -42,6 +43,18 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 }
 
 func LoadDatabase(lookup func(string) (string, bool)) (Database, error) {
+	completeFields := true
+	for _, key := range []string{"DB_HOST", "DB_PORT", "DB_NAME", "DB_USERNAME", "DB_SSLMODE"} {
+		if value, ok := lookup(key); !ok || value == "" {
+			completeFields = false
+			break
+		}
+	}
+	if !completeFields {
+		if url, ok := lookup("DATABASE_URL"); ok && url != "" {
+			return Database{URL: url}, nil
+		}
+	}
 	required := func(key string) (string, error) {
 		value, ok := lookup(key)
 		if !ok || value == "" {
@@ -83,6 +96,9 @@ func parsePort(key, value string) (int, error) {
 }
 
 func (d Database) DSN() string {
+	if d.URL != "" {
+		return d.URL
+	}
 	return fmt.Sprintf("host=%s port=%d dbname=%s user=%s password=%s sslmode=%s", quote(d.Host), d.Port, quote(d.Name), quote(d.User), quote(d.Password), quote(d.SSLMode))
 }
 
