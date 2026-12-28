@@ -79,7 +79,7 @@ func run() error {
 		auditHandler.Register(mux)
 		ledgerHandler.Register(mux)
 	}
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
+	addr := net.JoinHostPort(cfg.BindHost, strconv.Itoa(cfg.Port))
 	srv := &http.Server{Addr: addr, Handler: httpx.Handler(pool, docs.Spec(), register), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

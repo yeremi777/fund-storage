@@ -61,8 +61,15 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Database{Host: "127.0.0.1", Port: 5432, Name: "fund_storage", User: "postgres", SSLMode: "disable"}
-	if got.Port != 8080 || got.Database != want || string(got.JWTSecret) != strings.Repeat("s", 32) {
+	if got.Port != 8080 || got.BindHost != "127.0.0.1" || got.Database != want || string(got.JWTSecret) != strings.Repeat("s", 32) {
 		t.Fatalf("got = %+v", got)
+	}
+}
+
+func TestPlatformPort(t *testing.T) {
+	got, err := Load(env(map[string]*string{"APP_PORT": ptr("9090"), "PORT": ptr("4321")}))
+	if err != nil || got.Port != 4321 || got.BindHost != "0.0.0.0" {
+		t.Fatalf("port = %d, bind host = %q, error = %v", got.Port, got.BindHost, err)
 	}
 }
 

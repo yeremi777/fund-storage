@@ -9,6 +9,7 @@ import (
 type Config struct {
 	Database  Database
 	Port      int
+	BindHost  string
 	JWTSecret []byte
 }
 
@@ -34,7 +35,13 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 	c.JWTSecret = []byte(secret)
 	c.Port = 8080
-	if value, ok := lookup("APP_PORT"); ok {
+	c.BindHost = "127.0.0.1"
+	if value, ok := lookup("PORT"); ok {
+		if c.Port, err = parsePort("PORT", value); err != nil {
+			return Config{}, err
+		}
+		c.BindHost = "0.0.0.0"
+	} else if value, ok := lookup("APP_PORT"); ok {
 		if c.Port, err = parsePort("APP_PORT", value); err != nil {
 			return Config{}, err
 		}
