@@ -43,6 +43,8 @@ type statementBody struct {
 	Period                string           `json:"period"`
 	CalculationStatus     string           `json:"calculation_status"`
 	TotalVerifiedDeposits int64            `json:"total_verified_deposits"`
+	PersonalBalance       int64            `json:"personal_balance"`
+	TotalWithdrawals      int64            `json:"total_withdrawals"`
 	TotalRefunds          int64            `json:"total_refunds"`
 	OutstandingTotal      *int64           `json:"outstanding_total"`
 	Credit                *int64           `json:"credit"`
@@ -120,10 +122,24 @@ func (h Handler) statement(w http.ResponseWriter, r *http.Request, caller auth.U
 				}
 			}
 		}
+		for _, withdrawal := range m.Withdrawals {
+			if withdrawal.ConfirmedAt.Before(cutoff) {
+				body.TotalWithdrawals, err = dues.AddMoney(body.TotalWithdrawals, withdrawal.Amount)
+				if err != nil {
+					financialRange(w)
+					return
+				}
+			}
+		}
+		if body.TotalRefunds > body.TotalVerifiedDeposits || body.TotalWithdrawals > body.TotalVerifiedDeposits-body.TotalRefunds {
+			financialRange(w)
+			return
+		}
+		body.PersonalBalance = body.TotalVerifiedDeposits - body.TotalRefunds - body.TotalWithdrawals
 		if errors.Is(membershipErr, dues.ErrHistoryUnavailable) {
 			body.CalculationStatus = "history_unavailable"
 		} else {
-			st, err := dues.Calculate(dues.Input{Joined: &membership.Joined, Away: membership.Away, Rates: ratesKnownBefore(s.Rates, cutoff), Deposits: m.Deposits, Refunds: m.Refunds}, dues.PeriodOf(day), cutoff)
+			st, err := dues.Calculate(dues.Input{Joined: &membership.Joined, Away: membership.Away, Rates: ratesKnownBefore(s.Rates, cutoff), Deposits: m.Deposits, Refunds: m.Refunds, Withdrawals: m.Withdrawals}, dues.PeriodOf(day), cutoff)
 			if err != nil {
 				if errors.Is(err, dues.ErrFinancialRange) {
 					financialRange(w)

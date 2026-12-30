@@ -289,7 +289,7 @@ func TestSubmitRetries(t *testing.T) {
 		}
 	})
 	t.Run("a retry after review shows the current status", func(t *testing.T) {
-		approved := send(h, reviewRequest(t, first["id"].(string), "approve", map[string]string{"payment_date": "2026-12-16"}), "admin")
+		approved := send(h, reviewRequest(t, first["id"].(string), "approve", map[string]string{"verification_note": "Received and checked.", "payment_date": "2026-12-16"}), "admin")
 		if approved.Code != http.StatusOK {
 			t.Fatalf("approve: %d %s", approved.Code, approved.Body.String())
 		}
@@ -354,7 +354,7 @@ func TestListScopes(t *testing.T) {
 	submit(t, h, "alice", key1, validFields(nil))
 	submit(t, h, "bob", key1, validFields(map[string]string{"amount": "5000", "note": "private"}))
 	submit(t, h, "alice", key2, validFields(map[string]string{"amount": "7000"}))
-	send(h, reviewRequest(t, store.deposits[0].ID, "approve", map[string]string{"payment_date": "2026-12-16"}), "admin")
+	send(h, reviewRequest(t, store.deposits[0].ID, "approve", map[string]string{"verification_note": "Received and checked.", "payment_date": "2026-12-16"}), "admin")
 	ids := func(w *httptest.ResponseRecorder) []string {
 		var out []string
 		for _, d := range decode[[]map[string]any](t, w) {
@@ -413,7 +413,7 @@ func TestApprove(t *testing.T) {
 	h := newServer(store)
 	t.Run("a cash deposit is verified", func(t *testing.T) {
 		id := pendingDeposit(t, h, validFields(nil))
-		w := send(h, reviewRequest(t, id, "approve", map[string]string{"payment_date": "2026-12-15"}), "admin")
+		w := send(h, reviewRequest(t, id, "approve", map[string]string{"verification_note": "Received and checked.", "payment_date": "2026-12-15"}), "admin")
 		got := decode[map[string]any](t, w)
 		if w.Code != http.StatusOK || got["status"] != "verified" || got["confirmed_payment_date"] != "2026-12-15" || got["payment_date"] != "2026-12-16" || got["reviewed_at"] == nil {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -421,7 +421,7 @@ func TestApprove(t *testing.T) {
 	})
 	t.Run("the missing proof is attached by the admin", func(t *testing.T) {
 		id := pendingDeposit(t, h, validFields(map[string]string{"method": "bank_transfer", "proof_sent_directly": "true"}))
-		w := send(h, reviewRequest(t, id, "approve", map[string]string{"payment_date": "2026-12-16"}, pngUpload(t)), "admin")
+		w := send(h, reviewRequest(t, id, "approve", map[string]string{"verification_note": "Received and checked.", "payment_date": "2026-12-16"}, pngUpload(t)), "admin")
 		if got := decode[map[string]any](t, w); w.Code != http.StatusOK || got["proof_status"] != "attached" || got["status"] != "verified" {
 			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 		}
@@ -435,7 +435,7 @@ func TestApprove(t *testing.T) {
 	})
 	t.Run("a repeat review is 409", func(t *testing.T) {
 		id := pendingDeposit(t, h, validFields(nil))
-		send(h, reviewRequest(t, id, "approve", map[string]string{"payment_date": "2026-12-16"}), "admin")
+		send(h, reviewRequest(t, id, "approve", map[string]string{"verification_note": "Received and checked.", "payment_date": "2026-12-16"}), "admin")
 		wantError(t, send(h, reviewRequest(t, id, "approve", map[string]string{"payment_date": "2026-12-16"}), "admin"), http.StatusConflict, "ALREADY_REVIEWED")
 		wantError(t, send(h, jsonRequest(id, `{"reason":"too late"}`), "admin"), http.StatusConflict, "ALREADY_REVIEWED")
 	})

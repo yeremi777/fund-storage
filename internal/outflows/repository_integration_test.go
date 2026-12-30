@@ -115,7 +115,7 @@ func (f *fixture) expense(key string, amount int64, files ...upload) (Expense, b
 }
 
 func (f *fixture) expenseInput(amount int64, files ...upload) ExpenseInput {
-	fields := expenseFields(map[string]string{"amount": fmt.Sprint(amount), "expense_date": time.Now().In(time.FixedZone("WIB", 7*3600)).Format(time.DateOnly)})
+	fields := expenseFields(map[string]string{"verification_note": "Paid and checked.", "amount": fmt.Sprint(amount), "expense_date": time.Now().In(time.FixedZone("WIB", 7*3600)).Format(time.DateOnly)})
 	in, err := parseExpense(parsedForm(f.t, fields, files...))
 	if err != nil {
 		f.t.Fatal(err)
@@ -124,7 +124,8 @@ func (f *fixture) expenseInput(amount int64, files ...upload) ExpenseInput {
 }
 
 func (f *fixture) refund(key, memberID string, amount int64) (Refund, bool, error) {
-	in := RefundInput{MemberID: memberID, Amount: amount, Date: time.Now().UTC().Truncate(24 * time.Hour)}
+	note := "Paid and checked."
+	in := RefundInput{VerificationNote: &note, MemberID: memberID, Amount: amount, Date: time.Now().UTC().Truncate(24 * time.Hour)}
 	return f.repo.CreateRefund(f.ctx, f.admin, key, in)
 }
 
@@ -519,5 +520,206 @@ func TestOutflowShapeConstraints(t *testing.T) {
 	}
 	if _, err := f.pool.Exec(f.ctx, "INSERT INTO outflows (expense_id, amount, confirmed_at) VALUES ($1, 5, now())", expense.ID); err == nil {
 		t.Error("an expense got a second outflow")
+	}
+}
+
+func TestWithdrawalReviewAndBalance(t *testing.T) {
+	f := newFixture(t)
+	f.deposit(f.alice, 100000)
+	w, created, err := f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(1), 100000)
+	if err != nil || !created {
+		t.Fatalf("submit %+v %v", w, err)
+	}
+	replay, created, err := f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(1), 100000)
+	if err != nil || created || replay.ID != w.ID {
+		t.Fatalf("replay %+v %v", replay, err)
+	}
+	if _, _, err = f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(2), 1000); !errors.Is(err, ErrPendingWithdrawal) {
+		t.Fatalf("second request: %v", err)
+	}
+	if _, _, err = f.expense(f.key(3), 70000); err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.repo.ListWithdrawals(f.ctx, "", "pending")
+	if err != nil || len(list) != 1 || list[0].MaximumPayable == nil || *list[0].MaximumPayable != 30000 {
+		t.Fatalf("list %+v %v", list, err)
+	}
+	note := "Transfer confirmed."
+	a := WithdrawalApproval{Amount: 40000, Date: time.Now(), Note: &note}
+	if _, err = f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, &a, ""); !errors.Is(err, ErrInsufficientBalance) {
+		t.Fatalf("insufficient fund: %v", err)
+	}
+	a.Amount = 30000
+	approved, err := f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, &a, "")
+	if err != nil || approved.Status != "approved" || approved.ApprovedAmount == nil || *approved.ApprovedAmount != 30000 {
+		t.Fatalf("approval %+v %v", approved, err)
+	}
+	if _, err = f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, &a, ""); !errors.Is(err, ErrReviewedWithdrawal) {
+		t.Fatalf("repeat: %v", err)
+	}
+	if n := f.count(t, "SELECT count(*) FROM outflows WHERE withdrawal_id IS NOT NULL"); n != 1 {
+		t.Fatalf("withdrawal outflows %d", n)
+	}
+	next, _, err := f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(4), 70000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.repo.ReviewWithdrawal(f.ctx, next.ID, f.admin, nil, "Member changed request."); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(5), 70001); !errors.Is(err, ErrPersonalBalance) {
+		t.Fatalf("personal limit: %v", err)
+	}
+}
+
+func TestConcurrentWithdrawalSubmissions(t *testing.T) {
+	f := newFixture(t)
+	f.deposit(f.alice, 100000)
+	results := make(chan error, 2)
+	for i := 1; i <= 2; i++ {
+		go func(key string) { _, _, err := f.repo.SubmitWithdrawal(f.ctx, f.alice, key, 100000); results <- err }(f.key(i))
+	}
+	success, pending := 0, 0
+	for i := 0; i < 2; i++ {
+		switch err := <-results; {
+		case err == nil:
+			success++
+		case errors.Is(err, ErrPendingWithdrawal):
+			pending++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if success != 1 || pending != 1 {
+		t.Fatalf("success=%d pending=%d", success, pending)
+	}
+}
+
+func TestWithdrawalApprovalRollbackAndConcurrentReview(t *testing.T) {
+	f := newFixture(t)
+	f.deposit(f.alice, 100000)
+	w, _, err := f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(1), 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "Payment checked."
+	a := WithdrawalApproval{Amount: 100000, Date: time.Now(), Note: &note}
+	f.exec("ALTER TABLE outflows ADD CONSTRAINT test_fail_withdrawal CHECK (withdrawal_id IS NULL)")
+	if _, err = f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, &a, ""); err == nil {
+		t.Fatal("expected rollback")
+	}
+	list, err := f.repo.ListWithdrawals(f.ctx, f.alice, "pending")
+	if err != nil || len(list) != 1 || list[0].VerificationNote != nil {
+		t.Fatalf("rollback %+v %v", list, err)
+	}
+	if f.count(t, "SELECT count(*) FROM outflows") != 0 || f.count(t, "SELECT count(*) FROM audit_events WHERE target_type='withdrawal'") != 0 {
+		t.Fatal("rollback left a financial record")
+	}
+	f.exec("ALTER TABLE outflows DROP CONSTRAINT test_fail_withdrawal")
+	results := make(chan error, 2)
+	go func() { _, err := f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, &a, ""); results <- err }()
+	go func() {
+		_, err := f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, nil, "Member withdrew request.")
+		results <- err
+	}()
+	successes, conflicts := 0, 0
+	for i := 0; i < 2; i++ {
+		switch err := <-results; {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrReviewedWithdrawal):
+			conflicts++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("successes=%d conflicts=%d", successes, conflicts)
+	}
+}
+
+func TestWithdrawalWaitsForKnownCredit(t *testing.T) {
+	f := newFixture(t)
+	f.deposit(f.alice, 100000)
+	f.exec("TRUNCATE dues_rates")
+	w, _, err := f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(1), 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "Transfer checked."
+	a := WithdrawalApproval{Amount: 100000, Date: time.Now(), Note: &note}
+	if _, err = f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, &a, ""); !errors.Is(err, ErrCreditUnavailable) {
+		t.Fatalf("unknown credit: %v", err)
+	}
+	list, err := f.repo.ListWithdrawals(f.ctx, "", "pending")
+	if err != nil || len(list) != 1 || list[0].MaximumPayable != nil || list[0].CreditKnown == nil || *list[0].CreditKnown {
+		t.Fatalf("pending state %+v %v", list, err)
+	}
+}
+
+func TestWithdrawalCompetesWithRefundAndExpense(t *testing.T) {
+	f := newFixture(t)
+	f.deposit(f.alice, 100000)
+	w, _, err := f.repo.SubmitWithdrawal(f.ctx, f.alice, f.key(1), 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := "Payment checked."
+	approval := WithdrawalApproval{Amount: 100000, Date: time.Now(), Note: &note}
+	expense := f.expenseInput(90000)
+	results := make(chan error, 3)
+	go func() { _, err := f.repo.ReviewWithdrawal(f.ctx, w.ID, f.admin, &approval, ""); results <- err }()
+	go func() { _, _, err := f.repo.CreateExpense(f.ctx, f.admin, f.key(2), expense); results <- err }()
+	go func() { _, _, err := f.refund(f.key(3), f.alice, 80000); results <- err }()
+	successes := 0
+	for i := 0; i < 3; i++ {
+		switch err := <-results; {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrInsufficientBalance), errors.Is(err, ErrInsufficientCredit), errors.Is(err, ErrPersonalBalance):
+		default:
+			t.Fatal(err)
+		}
+	}
+	if successes != 1 || f.count(t, "SELECT count(*) FROM outflows") != 1 {
+		t.Fatalf("successes=%d", successes)
+	}
+}
+
+func TestLegacyPayoutRetriesWithoutEvidence(t *testing.T) {
+	f := newFixture(t)
+	f.deposit(f.alice, 100000)
+	expense := f.expenseInput(10000)
+	expense.VerificationNote = nil
+	digest := expense.digest()
+	var expenseID string
+	if err := f.pool.QueryRow(f.ctx, `INSERT INTO expenses(actor_id,idempotency_key,request_digest,amount,category,recipient,description,expense_date,confirmed_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()) RETURNING id`, f.admin, f.key(1), digest[:], expense.Amount, expense.Category, expense.Recipient, expense.Description, expense.Date).Scan(&expenseID); err != nil {
+		t.Fatal(err)
+	}
+	f.exec("INSERT INTO outflows(expense_id,amount,confirmed_at) SELECT id,amount,confirmed_at FROM expenses WHERE id=$1", expenseID)
+	if got, created, err := f.repo.CreateExpense(f.ctx, f.admin, f.key(1), expense); err != nil || created || got.ID != expenseID {
+		t.Fatalf("old expense replay %+v %v", got, err)
+	}
+	refund := RefundInput{MemberID: f.alice, Amount: 10000, Date: time.Now()}
+	digest = refund.digest()
+	var refundID string
+	if err := f.pool.QueryRow(f.ctx, `INSERT INTO refunds(member_id,actor_id,idempotency_key,request_digest,amount,refund_date,confirmed_at) VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp()) RETURNING id`, f.alice, f.admin, f.key(2), digest[:], refund.Amount, refund.Date).Scan(&refundID); err != nil {
+		t.Fatal(err)
+	}
+	f.exec("INSERT INTO outflows(refund_id,member_id,amount,confirmed_at) SELECT id,member_id,amount,confirmed_at FROM refunds WHERE id=$1", refundID)
+	if got, created, err := f.repo.CreateRefund(f.ctx, f.admin, f.key(2), refund); err != nil || created || got.ID != refundID {
+		t.Fatalf("old refund replay %+v %v", got, err)
+	}
+	for kind, id := range map[string]string{"expense": expenseID, "refund": refundID} {
+		e, err := f.repo.Evidence(f.ctx, kind, id, "")
+		if err != nil || e.HasProof || e.VerificationNote != nil {
+			t.Fatalf("legacy evidence %+v %v", e, err)
+		}
+	}
+	if _, _, err := f.repo.CreateExpense(f.ctx, f.admin, f.key(3), expense); err == nil {
+		t.Fatal("new expense accepted without evidence")
+	}
+	if _, _, err := f.repo.CreateRefund(f.ctx, f.admin, f.key(4), refund); err == nil {
+		t.Fatal("new refund accepted without evidence")
 	}
 }

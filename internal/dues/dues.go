@@ -37,12 +37,19 @@ type Refund struct {
 	ConfirmedAt time.Time
 }
 
+type Withdrawal struct {
+	Amount       int64
+	CreditAmount int64
+	ConfirmedAt  time.Time
+}
+
 type Input struct {
-	Joined   *Period
-	Away     []Span
-	Rates    Rates
-	Deposits []Deposit
-	Refunds  []Refund
+	Joined      *Period
+	Away        []Span
+	Rates       Rates
+	Deposits    []Deposit
+	Refunds     []Refund
+	Withdrawals []Withdrawal
 }
 
 type Month struct {
@@ -66,11 +73,24 @@ func Calculate(in Input, month Period, cutoff time.Time) (Statement, error) {
 	if err != nil {
 		return Statement{}, err
 	}
+	// Withdrawn principal can settle dues through the payout month.
+	principal := make([]Withdrawal, 0, len(in.Withdrawals))
+	for _, w := range in.Withdrawals {
+		if w.ConfirmedAt.Before(cutoff) && w.Amount > w.CreditAmount {
+			w.Amount -= w.CreditAmount
+			principal = append(principal, w)
+		}
+	}
+	slices.SortFunc(principal, func(a, b Withdrawal) int { return a.ConfirmedAt.Compare(b.ConfirmedAt) })
 	var st Statement
 	var owed int64
 	rateMissing := false
 	if in.Joined != nil {
 		for p := *in.Joined; !month.Before(p); p = p.Next() {
+			for len(principal) > 0 && PeriodOf(principal[0].ConfirmedAt).Before(p) {
+				funds -= principal[0].Amount
+				principal = principal[1:]
+			}
 			m := Month{Period: p}
 			charge, ok := in.Rates.For(p)
 			if in.away(p) {
@@ -84,6 +104,15 @@ func Calculate(in Input, month Period, cutoff time.Time) (Statement, error) {
 			if !rateMissing {
 				settled := min(funds, charge)
 				funds -= settled
+				remaining := settled
+				for i := range principal {
+					used := min(remaining, principal[i].Amount)
+					principal[i].Amount -= used
+					remaining -= used
+					if remaining == 0 {
+						break
+					}
+				}
 				outstanding := charge - settled
 				m.Settled, m.Outstanding = &settled, &outstanding
 				owed, err = AddMoney(owed, outstanding)
@@ -95,6 +124,9 @@ func Calculate(in Input, month Period, cutoff time.Time) (Statement, error) {
 		}
 	}
 	if !rateMissing {
+		for _, w := range principal {
+			funds -= w.Amount
+		}
 		st.Owed, st.Credit = &owed, &funds
 	}
 	return st, nil
@@ -137,11 +169,24 @@ func (in Input) fundsBefore(cutoff time.Time) (int64, error) {
 			return 0, fmt.Errorf("%w: refund has no confirmation time", ErrInvalidInput)
 		}
 		if r.ConfirmedAt.Before(cutoff) {
+			if r.Amount > funds {
+				return 0, ErrInvalidInput
+			}
 			funds -= r.Amount
 		}
 	}
-	if funds < 0 {
-		return 0, fmt.Errorf("%w: refunds exceed verified deposits", ErrInvalidInput)
+	personal := funds
+	for _, w := range in.Withdrawals {
+		if w.Amount <= 0 || w.CreditAmount < 0 || w.CreditAmount > w.Amount || w.ConfirmedAt.IsZero() {
+			return 0, ErrInvalidInput
+		}
+		if w.ConfirmedAt.Before(cutoff) {
+			if w.Amount > personal || w.CreditAmount > funds {
+				return 0, ErrInvalidInput
+			}
+			personal -= w.Amount
+			funds -= w.CreditAmount
+		}
 	}
 	return funds, nil
 }

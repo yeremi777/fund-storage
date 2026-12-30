@@ -37,8 +37,9 @@ type Submission struct {
 }
 
 type Approval struct {
-	PaymentDate time.Time
-	Proof       *proof.File
+	VerificationNote *string
+	PaymentDate      time.Time
+	Proof            *proof.File
 }
 
 // A digest of the normalized fields and the proof content.
@@ -116,14 +117,13 @@ func parseSubmission(form *multipart.Form) (Submission, error) {
 		return Submission{}, invalid("proof must be either a file or sent directly, not both.")
 	case s.ProofDirect && !isElectronic(s.Method):
 		return Submission{}, invalid("proof_sent_directly applies to bank_transfer and e_wallet only.")
-	case isElectronic(s.Method) && s.Proof == nil && !s.ProofDirect:
-		return Submission{}, invalid("proof or proof_sent_directly is required for an electronic method.")
+
 	}
 	return s, nil
 }
 
 func parseApproval(form *multipart.Form) (Approval, error) {
-	if err := formdata.OnlyFields(form, "payment_date"); err != nil {
+	if err := formdata.OnlyFields(form, "payment_date", "verification_note"); err != nil {
 		return Approval{}, err
 	}
 	value, err := formdata.Field(form, "payment_date")
@@ -135,6 +135,10 @@ func parseApproval(form *multipart.Form) (Approval, error) {
 		return Approval{}, err
 	}
 	a.Proof, err = formdata.ReadProof(form)
+	if err != nil {
+		return a, err
+	}
+	a.VerificationNote, err = formdata.VerificationNote(form)
 	return a, err
 }
 
@@ -146,8 +150,8 @@ func (d Deposit) checkApproval(a Approval) error {
 	switch {
 	case a.Proof != nil && d.ProofStatus == ProofAttached:
 		return invalid("proof is already attached and cannot be replaced.")
-	case a.Proof == nil && isElectronic(d.Method) && d.ProofStatus != ProofAttached:
-		return invalid("proof must be attached before an electronic deposit is verified.")
+	case a.Proof == nil && a.VerificationNote == nil && d.ProofStatus != ProofAttached:
+		return invalid("proof or verification_note is required.")
 	}
 	return nil
 }

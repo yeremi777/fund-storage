@@ -32,6 +32,8 @@ var users = map[string]auth.User{
 }
 
 type fakeStore struct {
+	evidenceStore
+	withdrawalStore
 	expenses []Expense
 	refunds  []Refund
 	keys     map[string]string

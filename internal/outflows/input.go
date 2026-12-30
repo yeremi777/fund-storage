@@ -25,24 +25,28 @@ const (
 var amountPattern = regexp.MustCompile(`^[0-9]{1,15}$`)
 
 type ExpenseInput struct {
-	Amount      int64
-	Category    string
-	Recipient   string
-	Description string
-	Date        time.Time
-	Proof       *proof.File
+	VerificationNote *string
+	Amount           int64
+	Category         string
+	Recipient        string
+	Description      string
+	Date             time.Time
+	Proof            *proof.File
 }
 
 type RefundInput struct {
-	MemberID string
-	Amount   int64
-	Date     time.Time
+	VerificationNote *string
+	Proof            *proof.File
+	MemberID         string
+	Amount           int64
+	Date             time.Time
 }
 
 type refundRequest struct {
-	MemberID   *string         `json:"member_id"`
-	Amount     json.RawMessage `json:"amount"`
-	RefundDate *string         `json:"refund_date"`
+	VerificationNote *string         `json:"verification_note"`
+	MemberID         *string         `json:"member_id"`
+	Amount           json.RawMessage `json:"amount"`
+	RefundDate       *string         `json:"refund_date"`
 }
 
 // A digest of the normalized fields and the proof content.
@@ -51,15 +55,25 @@ func (e ExpenseInput) digest() [sha256.Size]byte {
 	if e.Proof != nil {
 		evidence = fmt.Sprintf("file:%x", e.Proof.Digest)
 	}
+	if e.VerificationNote != nil {
+		evidence += fmt.Sprintf("\nnote:%q", *e.VerificationNote)
+	}
 	return sha256.Sum256([]byte(fmt.Sprintf("%d\n%q\n%q\n%q\n%s\n%s", e.Amount, e.Category, e.Recipient, e.Description, e.Date.Format(time.DateOnly), evidence)))
 }
 
 func (r RefundInput) digest() [sha256.Size]byte {
-	return sha256.Sum256([]byte(fmt.Sprintf("%s\n%d\n%s", r.MemberID, r.Amount, r.Date.Format(time.DateOnly))))
+	value := fmt.Sprintf("%s\n%d\n%s", r.MemberID, r.Amount, r.Date.Format(time.DateOnly))
+	if r.Proof != nil {
+		value += fmt.Sprintf("\nfile:%x", r.Proof.Digest)
+	}
+	if r.VerificationNote != nil {
+		value += fmt.Sprintf("\nnote:%q", *r.VerificationNote)
+	}
+	return sha256.Sum256([]byte(value))
 }
 
 func parseExpense(form *multipart.Form) (ExpenseInput, error) {
-	if err := formdata.OnlyFields(form, "amount", "category", "recipient", "description", "expense_date"); err != nil {
+	if err := formdata.OnlyFields(form, "amount", "category", "recipient", "description", "expense_date", "verification_note"); err != nil {
 		return ExpenseInput{}, err
 	}
 	var e ExpenseInput
@@ -90,6 +104,10 @@ func parseExpense(form *multipart.Form) (ExpenseInput, error) {
 		return ExpenseInput{}, err
 	}
 	e.Proof, err = formdata.ReadProof(form)
+	if err != nil {
+		return e, err
+	}
+	e.VerificationNote, err = formdata.VerificationNote(form)
 	return e, err
 }
 
@@ -107,6 +125,10 @@ func parseRefund(req refundRequest) (RefundInput, error) {
 		return RefundInput{}, invalid("refund_date is required.")
 	}
 	r.Date, err = formdata.ParseDay("refund_date", *req.RefundDate)
+	if err != nil {
+		return r, err
+	}
+	r.VerificationNote, err = formdata.ValidateVerificationNote(req.VerificationNote)
 	return r, err
 }
 

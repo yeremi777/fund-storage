@@ -94,3 +94,25 @@ func ReadProof(form *multipart.Form) (*proof.File, error) {
 	}
 	return &file, nil
 }
+
+func VerificationNote(form *multipart.Form) (*string, error) {
+	value, err := OptionalField(form, "verification_note")
+	if err != nil {
+		return nil, err
+	}
+	if len(form.Value["verification_note"]) == 0 {
+		return nil, nil
+	}
+	return ValidateVerificationNote(&value)
+}
+
+func ValidateVerificationNote(value *string) (*string, error) {
+	if value == nil {
+		return nil, nil
+	}
+	note := strings.TrimSpace(*value)
+	if n := utf8.RuneCountInString(note); n < 1 || n > 500 || !ValidText(note) {
+		return nil, Invalid("verification_note must be 1 to 500 characters of valid text.")
+	}
+	return &note, nil
+}

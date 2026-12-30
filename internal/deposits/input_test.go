@@ -98,7 +98,6 @@ func TestParseSubmissionRejects(t *testing.T) {
 		"member id supplied":       {validFields(map[string]string{"member_id": "00000000-0000-4000-8000-000000000001"}), nil},
 		"repeated field":           {validFields(nil), nil},
 		"repeated optional field":  {validFields(nil), nil},
-		"electronic without proof": {validFields(map[string]string{"method": "bank_transfer"}), nil},
 		"direct and file together": {validFields(map[string]string{"method": "e_wallet", "proof_sent_directly": "true"}), []upload{pngUpload(t)}},
 		"direct for cash":          {validFields(map[string]string{"proof_sent_directly": "true"}), nil},
 		"direct flag not true":     {validFields(map[string]string{"method": "e_wallet", "proof_sent_directly": "yes"}), nil},
@@ -227,14 +226,15 @@ func TestCheckApproval(t *testing.T) {
 		return d
 	}
 	file := &proof.File{MIME: "image/png"}
+	note := "Cash receipt checked."
 	for name, tc := range map[string]struct {
 		deposit  Deposit
 		approval Approval
 		valid    bool
 	}{
-		"cash without proof":                {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2026-12-10")}, true},
-		"earliest date":                     {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2025-11-05")}, true},
-		"day after submission":              {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2026-12-11")}, true},
+		"cash without proof or note":        {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2026-12-10")}, false},
+		"earliest date":                     {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2025-11-05"), VerificationNote: &note}, true},
+		"day after submission":              {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2026-12-11"), VerificationNote: &note}, true},
 		"too early":                         {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2025-11-04")}, false},
 		"two days after submission":         {Deposit{Method: MethodCash, ProofStatus: ProofNone, SubmittedAt: submitted}, Approval{PaymentDate: day("2026-12-12")}, false},
 		"electronic with attached proof":    {Deposit{Method: MethodEWallet, ProofStatus: ProofAttached, SubmittedAt: submitted}, Approval{PaymentDate: day("2026-12-10")}, true},

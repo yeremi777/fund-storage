@@ -20,9 +20,11 @@ tags:
   - name: deposits
     description: Member deposit submission and admin verification with proof files.
   - name: expenses
-    description: Admin-recorded group spending with optional proof files.
+    description: Admin-recorded group spending with verification evidence.
   - name: refunds
     description: Admin refunds of a member's available credit.
+  - name: withdrawals
+    description: Member withdrawal requests and admin review.
   - name: dues-rates
     description: The monthly dues rate schedule.
   - name: settings
@@ -647,7 +649,7 @@ paths:
     post:
       tags: [expenses]
       summary: Record an expense.
-      description: An expense is recorded as a confirmed outflow with an optional proof, and the operation is limited to the admin.
+      description: An expense is recorded as a confirmed outflow by the admin. A proof file or verification note is required. Matching retries of earlier records are accepted.
       security:
         - bearerAuth: []
           sessionHash: []
@@ -736,7 +738,7 @@ paths:
     post:
       tags: [refunds]
       summary: Refund a member.
-      description: A refund is paid out of the member's available credit, and the operation is limited to the admin.
+      description: A refund is paid out of the member's available credit by the admin. A proof file or verification note is required. Matching retries of earlier records are accepted.
       security:
         - bearerAuth: []
           sessionHash: []
@@ -752,6 +754,13 @@ paths:
               member_id: 6f1c2f6e-3b53-4a39-9a55-0f0d8a4a8d11
               amount: 60000
               refund_date: '2026-12-17'
+              verification_note: Transfer checked.
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RefundSubmission'
+            encoding:
+              proof:
+                contentType: image/jpeg, image/png, application/pdf
       responses:
         '200':
           description: The earlier refund for the same key was returned.
@@ -1063,7 +1072,7 @@ paths:
     get:
       tags: [ledger]
       summary: Get the ledger.
-      description: Confirmed deposits, expenses and refunds are returned chronologically with the running fund balance, and the operation is limited to signed-in users.
+      description: Confirmed deposits, expenses, refunds and withdrawals are returned chronologically with the running fund balance, and the operation is limited to signed-in users.
       security:
         - bearerAuth: []
           sessionHash: []
@@ -1147,6 +1156,439 @@ paths:
           $ref: '#/components/responses/ValidationFailed'
         '500':
           $ref: '#/components/responses/InternalError'
+  /api/v1/withdrawals:
+    post:
+      tags: [withdrawals]
+      summary: Request a withdrawal.
+      description: One pending request per member is recorded within personal balance. No fund cash or credit is reserved. Matching retries return the original request.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requested_amount]
+              properties:
+                requested_amount:
+                  type: integer
+                  format: int64
+                  minimum: 1
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '201':
+          description: The request was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/MemberOnly'
+        '409':
+          description: A request conflicts with current state. Codes are PENDING_WITHDRAWAL, INSUFFICIENT_PERSONAL_BALANCE, IDEMPOTENCY_CONFLICT, NOT_APPROVED and FINANCIAL_RANGE_EXCEEDED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [withdrawals]
+      summary: List own withdrawals.
+      description: Requests are returned for the signed-in member.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Withdrawal'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/MemberOnly'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/withdrawals:
+    get:
+      tags: [withdrawals]
+      summary: List withdrawals.
+      description: Requests and current payout limits are returned to the admin. The maximum payable is omitted when credit is unknown.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, rejected]
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Withdrawal'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/FinancialRangeExceeded'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/withdrawals/{id}/approve:
+    post:
+      tags: [withdrawals]
+      summary: Approve a withdrawal.
+      description: The actual payout is recorded and the request is closed. The payout cannot exceed the request, personal balance or fund balance. A proof file or verification note is required.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [approved_amount, payout_date]
+              properties:
+                approved_amount:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                payout_date:
+                  type: string
+                  format: date
+                proof:
+                  type: string
+                  format: binary
+                verification_note:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+              anyOf:
+                - required: [proof]
+                - required: [verification_note]
+            encoding:
+              proof:
+                contentType: image/jpeg, image/png, application/pdf
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '409':
+          description: A payout conflicts with current state. Codes are ALREADY_REVIEWED, INSUFFICIENT_PERSONAL_BALANCE, CREDIT_UNAVAILABLE, INSUFFICIENT_BALANCE and FINANCIAL_RANGE_EXCEEDED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/withdrawals/{id}/reject:
+    post:
+      tags: [withdrawals]
+      summary: Reject a withdrawal.
+      description: The pending request is closed without an outflow.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  minLength: 3
+                  maxLength: 500
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Withdrawal'
+        '400':
+          $ref: '#/components/responses/MalformedJSON'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '409':
+          description: A review conflicts with current state. Codes are ALREADY_REVIEWED and FINANCIAL_RANGE_EXCEEDED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/deposits/{id}/evidence:
+    get:
+      tags: [deposits]
+      summary: Read deposit evidence.
+      description: Evidence is returned to the depositing member or the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationEvidence'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/expenses/{id}/evidence:
+    get:
+      tags: [expenses]
+      summary: Read expense evidence.
+      description: Evidence is returned to any signed-in user.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationEvidence'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/refunds/{id}/evidence:
+    get:
+      tags: [refunds]
+      summary: Read refund evidence.
+      description: Evidence is returned to the recipient or the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationEvidence'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/refunds/{id}/proof:
+    get:
+      tags: [refunds]
+      summary: Download refund proof.
+      description: The file is returned to the admin or the recipient.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/withdrawals/{id}/evidence:
+    get:
+      tags: [withdrawals]
+      summary: Read withdrawal evidence.
+      description: Evidence is returned to the requesting member or the admin.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationEvidence'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/withdrawals/{id}/proof:
+    get:
+      tags: [withdrawals]
+      summary: Download withdrawal proof.
+      description: The file is returned to the admin or the recipient.
+      security:
+        - bearerAuth: []
+          sessionHash: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The result was returned.
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/WithdrawalRecordNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1241,12 +1683,12 @@ components:
       description: Only entries of this kind are listed.
       schema:
         type: string
-        enum: [deposit, expense, refund]
+        enum: [deposit, expense, refund, withdrawal]
     LedgerMemberId:
       name: member_id
       in: query
       required: false
-      description: Only this member's deposits and refunds are listed.
+      description: Only this member's deposits, refunds and withdrawals are listed.
       schema:
         type: string
         format: uuid
@@ -1259,6 +1701,12 @@ components:
         type: string
         format: date
   responses:
+    WithdrawalRecordNotFound:
+      description: The record or evidence was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     MalformedJSON:
       description: The body was not valid JSON, had unknown fields or had trailing data.
       content:
@@ -1635,7 +2083,7 @@ components:
         proof:
           type: string
           format: binary
-          description: A JPEG, PNG or PDF file of at most 4 MiB. Required for bank_transfer and e_wallet unless proof_sent_directly is true.
+          description: An optional JPEG, PNG or PDF file of at most 4 MiB.
         proof_sent_directly:
           type: string
           enum: ['true']
@@ -1645,6 +2093,11 @@ components:
       additionalProperties: false
       required: [payment_date]
       properties:
+        verification_note:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Required when neither a stored nor a new proof file is available.
         payment_date:
           type: string
           format: date
@@ -1652,7 +2105,7 @@ components:
         proof:
           type: string
           format: binary
-          description: The proof file, required when an electronic deposit has no proof and not allowed when it already has one.
+          description: The proof file. A file or verification note is required unless proof is already attached.
     DepositRejection:
       type: object
       additionalProperties: false
@@ -1689,7 +2142,7 @@ components:
           enum: [pending, verified, rejected]
         proof_status:
           type: string
-          enum: [none, attached, awaiting_attachment]
+          enum: [none, attached, awaiting_attachment, manual]
         submitted_at:
           type: string
           format: date-time
@@ -1708,8 +2161,14 @@ components:
       additionalProperties: false
       required: [amount, category, recipient, description, expense_date]
       properties:
+        verification_note:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Required when proof is absent.
         amount:
           type: integer
+          format: int64
           minimum: 1
           maximum: 1000000000
           description: Whole IDR.
@@ -1743,6 +2202,7 @@ components:
           format: uuid
         amount:
           type: integer
+          format: int64
           description: Whole IDR.
         category:
           type: string
@@ -1760,7 +2220,61 @@ components:
           type: string
           format: date-time
           description: The server confirmation time, which decides the statement cutoff.
-    RefundRequest:
+    VerificationEvidence:
+      type: object
+      required: [has_proof, verification_note]
+      properties:
+        has_proof:
+          type: boolean
+        verification_note:
+          type: [string, 'null']
+    Withdrawal:
+      type: object
+      required: [id, member_id, requested_amount, status, submitted_at, reviewed_at, reviewer_id, approved_amount, payout_date, verification_note, rejection_reason]
+      properties:
+        id:
+          type: string
+          format: uuid
+        member_id:
+          type: string
+          format: uuid
+        requested_amount:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [pending, approved, rejected]
+        submitted_at:
+          type: string
+          format: date-time
+        reviewed_at:
+          type: [string, 'null']
+          format: date-time
+        reviewer_id:
+          type: [string, 'null']
+          format: uuid
+        approved_amount:
+          type: [integer, 'null']
+          format: int64
+        payout_date:
+          type: [string, 'null']
+          format: date
+        verification_note:
+          type: [string, 'null']
+        rejection_reason:
+          type: [string, 'null']
+        personal_balance:
+          type: integer
+          format: int64
+        fund_balance:
+          type: integer
+          format: int64
+        credit_known:
+          type: boolean
+        maximum_payable:
+          type: integer
+          format: int64
+    RefundSubmission:
       type: object
       additionalProperties: false
       required: [member_id, amount, refund_date]
@@ -1768,9 +2282,40 @@ components:
         member_id:
           type: string
           format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        refund_date:
+          type: string
+          format: date
+        verification_note:
+          type: string
+          minLength: 1
+          maxLength: 500
+        proof:
+          type: string
+          format: binary
+      anyOf:
+        - required: [verification_note]
+        - required: [proof]
+    RefundRequest:
+      type: object
+      additionalProperties: false
+      required: [member_id, amount, refund_date]
+      properties:
+        verification_note:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: Required when proof is absent.
+        member_id:
+          type: string
+          format: uuid
           description: An approved member, active or inactive.
         amount:
           type: integer
+          format: int64
           minimum: 1
           description: Whole IDR, at most the member's available credit.
         refund_date:
@@ -1789,6 +2334,7 @@ components:
           format: uuid
         amount:
           type: integer
+          format: int64
           description: Whole IDR.
         refund_date:
           type: string
@@ -1807,7 +2353,7 @@ components:
         source_id:
           type: string
           format: uuid
-          description: The deposit, expense or refund ID.
+          description: The deposit, expense, refund or withdrawal ID.
         confirmed_at:
           type: string
           format: date-time
@@ -1815,10 +2361,10 @@ components:
         date:
           type: string
           format: date
-          description: The payment, expense or refund date.
+          description: The payment, expense, refund or payout date.
         kind:
           type: string
-          enum: [deposit, expense, refund]
+          enum: [deposit, expense, refund, withdrawal]
         member_id:
           type: [string, 'null']
           format: uuid
@@ -1829,12 +2375,15 @@ components:
           type: string
         inflow:
           type: integer
+          format: int64
           description: Whole IDR.
         outflow:
           type: integer
+          format: int64
           description: Whole IDR.
         balance:
           type: integer
+          format: int64
           description: The fund balance after this entry, whole IDR.
     LedgerFilters:
       type: object
@@ -1846,7 +2395,7 @@ components:
           type: [integer, 'null']
         kind:
           type: [string, 'null']
-          enum: [deposit, expense, refund, null]
+          enum: [deposit, expense, refund, withdrawal, null]
         member_id:
           type: [string, 'null']
           format: uuid
@@ -2020,7 +2569,7 @@ components:
           description: Null when settlement is unavailable after a missing-rate gap.
     MemberStatement:
       type: object
-      required: [member_id, currency, as_of, cutoff, period, calculation_status, total_verified_deposits, total_refunds, outstanding_total, credit, months]
+      required: [member_id, currency, as_of, cutoff, period, calculation_status, total_verified_deposits, personal_balance, total_withdrawals, total_refunds, outstanding_total, credit, months]
       properties:
         member_id:
           type: string
@@ -2042,6 +2591,12 @@ components:
           enum: [known, rate_missing, history_unavailable]
           description: Missing rates make totals unavailable. Unavailable legacy history also leaves months empty.
         total_verified_deposits:
+          type: integer
+          format: int64
+        personal_balance:
+          type: integer
+          format: int64
+        total_withdrawals:
           type: integer
           format: int64
         total_refunds:

@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	KindDeposit = "deposit"
-	KindExpense = "expense"
-	KindRefund  = "refund"
+	KindDeposit    = "deposit"
+	KindExpense    = "expense"
+	KindRefund     = "refund"
+	KindWithdrawal = "withdrawal"
 
 	Currency = "IDR"
 )

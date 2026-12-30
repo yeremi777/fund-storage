@@ -190,8 +190,8 @@ func (h Handler) parseFilter(q url.Values) (f Filter, cutoff *time.Time, err err
 	}
 	if q.Has("kind") {
 		f.Kind = q.Get("kind")
-		if f.Kind != KindDeposit && f.Kind != KindExpense && f.Kind != KindRefund {
-			return f, nil, errors.New("kind must be deposit, expense or refund.")
+		if f.Kind != KindDeposit && f.Kind != KindExpense && f.Kind != KindRefund && f.Kind != KindWithdrawal {
+			return f, nil, errors.New("kind must be deposit, expense, refund or withdrawal.")
 		}
 	}
 	if q.Has("member_id") {
