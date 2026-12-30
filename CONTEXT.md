@@ -29,7 +29,7 @@ An amount a Member hands over, counted toward the Balance and the Member's Dues 
 _Avoid_: payment, setoran, transfer
 
 **Credit**:
-The part of a Member's verified Deposits, after completed Refunds, that exceeds all Dues owed so far.
+The portion of Personal Balance available for future Dues or a Refund after all Dues owed so far are settled.
 _Avoid_: overpayment, saldo lebih
 
 **Refund**:
@@ -40,8 +40,16 @@ _Avoid_: pengembalian, reimbursement
 Money the Admin spends from the fund on the group's behalf.
 _Avoid_: pengeluaran, withdrawal
 
+**Personal Balance**:
+A Member's verified Deposits less completed Refunds and completed Withdrawals.
+_Avoid_: Credit, fund balance
+
+**Withdrawal**:
+Money the Admin returns from a Member's Personal Balance at the Member's request.
+_Avoid_: Refund, Expense
+
 **Balance**:
-Verified Deposits minus Expenses and Refunds, visible to every Member.
+Verified Deposits minus Expenses, Refunds and completed Withdrawals, visible to every Member.
 _Avoid_: saldo, total
 
 **Reminder**:
@@ -64,6 +72,8 @@ _Avoid_: Member account, User account
 - Verified **Deposits** settle a **Member's** oldest unpaid **Dues** first; what remains is **Credit**
 - A **Refund** belongs to exactly one **Member** and never exceeds that **Member's** **Credit**
 - An **Expense** belongs to no **Member**
+- A **Withdrawal** belongs to exactly one **Member** and reduces both **Personal Balance** and **Balance** when completed
+- An **Expense** reduces **Balance** independently of each Member's **Personal Balance**
 - The fund has zero or one current **Destination account**; its account holder is the recipient named on that bank account
 
 ## Example dialogue
