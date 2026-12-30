@@ -93,6 +93,21 @@ func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
 	}); err != nil {
 		return Snapshot{}, err
 	}
+	if err := each(ctx, tx, "SELECT member_id, approved_amount, credit_amount, reviewed_at FROM withdrawals WHERE status = 'approved'", func(rows pgx.Rows) error {
+		var id string
+		var w dues.Withdrawal
+		if err := rows.Scan(&id, &w.Amount, &w.CreditAmount, &w.ConfirmedAt); err != nil {
+			return err
+		}
+		i, ok := index[id]
+		if !ok {
+			return fmt.Errorf("withdrawal of unknown member %s", id)
+		}
+		s.Members[i].Withdrawals = append(s.Members[i].Withdrawals, w)
+		return nil
+	}); err != nil {
+		return Snapshot{}, err
+	}
 	if err := each(ctx, tx, "SELECT from_period, amount, recorded_at FROM dues_rates ORDER BY seq", func(rows pgx.Rows) error {
 		var rec RateRecord
 		var month time.Time

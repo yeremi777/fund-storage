@@ -13,7 +13,7 @@ A User with the member role who owes monthly Dues from their joining month throu
 _Avoid_: anggota, saver
 
 **Admin**:
-The single User with the admin role, who verifies Deposits, records Expenses and Refunds, and manages Members; it is not a Member.
+The single User with the admin role, who verifies Deposits, records Expenses and Refunds, approves Withdrawals, and manages Members; it is not a Member.
 _Avoid_: pengelola, treasurer account
 
 **Registration**:

@@ -312,3 +312,35 @@ func TestRefundConfirmedAfterTheCutoffLeavesEarlierStatementUnchanged(t *testing
 		t.Fatalf("april 2 credit = %d", *april2.Credit)
 	}
 }
+
+func TestWithdrawalConsumesOnlyRecordedCredit(t *testing.T) {
+	at := wibTime(time.January, 10, 12, 0, 0)
+	in := Input{
+		Joined: &jan, Rates: Rates{{jan, 200}},
+		Deposits:    []Deposit{verified(300, at)},
+		Withdrawals: []Withdrawal{{Amount: 250, CreditAmount: 100, ConfirmedAt: at.Add(time.Hour)}},
+	}
+	st := calculate(t, in, jan, at.Add(2*time.Hour))
+	if *st.Owed != 0 || *st.Credit != 0 || *st.Months[0].Settled != 200 {
+		t.Fatalf("statement = %+v", st)
+	}
+	st = calculate(t, in, feb, wibTime(time.February, 1, 12, 0, 0))
+	if *st.Owed != 200 || *st.Credit != 0 {
+		t.Fatalf("statement = %+v", st)
+	}
+}
+
+func TestWithdrawnPrincipalCannotBecomeCreditAfterJoiningCorrection(t *testing.T) {
+	received := wibTime(time.February, 10, 12, 0, 0)
+	payout := received.Add(time.Hour)
+	in := Input{Joined: &feb, Rates: Rates{{jan, 200}}, Deposits: []Deposit{verified(400, received)},
+		Withdrawals: []Withdrawal{{Amount: 400, CreditAmount: 0, ConfirmedAt: payout}}}
+	st := calculate(t, in, feb, payout.Add(time.Hour))
+	if *st.Credit != 0 || *st.Owed != 0 {
+		t.Fatalf("credit=%d owed=%d", *st.Credit, *st.Owed)
+	}
+	st = calculate(t, in, mar, wibTime(time.March, 1, 12, 0, 0))
+	if *st.Credit != 0 || *st.Owed != 200 {
+		t.Fatalf("credit=%d owed=%d", *st.Credit, *st.Owed)
+	}
+}

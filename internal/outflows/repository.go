@@ -34,6 +34,9 @@ func (r Repository) CreateExpense(ctx context.Context, actorID, key string, in E
 	if e, found, err := replayExpense(ctx, tx, actorID, key, digest[:]); found || err != nil {
 		return e, false, err
 	}
+	if in.Proof == nil && in.VerificationNote == nil {
+		return Expense{}, false, invalid("proof or verification_note is required.")
+	}
 	confirmedAt, balance, err := confirmation(ctx, tx)
 	if err != nil {
 		return Expense{}, false, err
@@ -42,9 +45,9 @@ func (r Repository) CreateExpense(ctx context.Context, actorID, key string, in E
 		return Expense{}, false, err
 	}
 	e := Expense{Amount: in.Amount, Category: in.Category, Recipient: in.Recipient, Description: in.Description, ExpenseDate: in.Date, HasProof: in.Proof != nil, ConfirmedAt: confirmedAt}
-	if err := tx.QueryRow(ctx, `INSERT INTO expenses (actor_id, idempotency_key, request_digest, amount, category, recipient, description, expense_date, confirmed_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-		actorID, key, digest[:], e.Amount, e.Category, e.Recipient, e.Description, e.ExpenseDate, confirmedAt).Scan(&e.ID); err != nil {
+	if err := tx.QueryRow(ctx, `INSERT INTO expenses (actor_id, idempotency_key, request_digest, amount, category, recipient, description, expense_date, confirmed_at, verification_note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,$10) RETURNING id`,
+		actorID, key, digest[:], e.Amount, e.Category, e.Recipient, e.Description, e.ExpenseDate, confirmedAt, in.VerificationNote).Scan(&e.ID); err != nil {
 		return Expense{}, false, err
 	}
 	if in.Proof != nil {
@@ -76,6 +79,9 @@ func (r Repository) CreateRefund(ctx context.Context, actorID, key string, in Re
 	if refund, found, err := replayRefund(ctx, tx, actorID, key, digest[:]); found || err != nil {
 		return refund, false, err
 	}
+	if in.Proof == nil && in.VerificationNote == nil {
+		return Refund{}, false, invalid("proof or verification_note is required.")
+	}
 	if err := lockMember(ctx, tx, in.MemberID); err != nil {
 		return Refund{}, false, err
 	}
@@ -90,11 +96,24 @@ func (r Repository) CreateRefund(ctx context.Context, actorID, key string, in Re
 	if err := authorizeRefund(statement, balance, in.Amount); err != nil {
 		return Refund{}, false, err
 	}
-	refund := Refund{MemberID: in.MemberID, Amount: in.Amount, RefundDate: in.Date, ConfirmedAt: confirmedAt}
-	if err := tx.QueryRow(ctx, `INSERT INTO refunds (member_id, actor_id, idempotency_key, request_digest, amount, refund_date, confirmed_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-		refund.MemberID, actorID, key, digest[:], refund.Amount, refund.RefundDate, confirmedAt).Scan(&refund.ID); err != nil {
+	personal, err := personalBalance(ctx, tx, in.MemberID)
+	if err != nil {
 		return Refund{}, false, err
+	}
+	if in.Amount > personal {
+		return Refund{}, false, ErrPersonalBalance
+	}
+	refund := Refund{MemberID: in.MemberID, Amount: in.Amount, RefundDate: in.Date, ConfirmedAt: confirmedAt}
+	if err := tx.QueryRow(ctx, `INSERT INTO refunds (member_id, actor_id, idempotency_key, request_digest, amount, refund_date, confirmed_at, verification_note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7,$8) RETURNING id`,
+		refund.MemberID, actorID, key, digest[:], refund.Amount, refund.RefundDate, confirmedAt, in.VerificationNote).Scan(&refund.ID); err != nil {
+		return Refund{}, false, err
+	}
+	if in.Proof != nil {
+		f := in.Proof
+		if _, err := tx.Exec(ctx, "INSERT INTO refund_proofs(refund_id,mime,size,sha256,content) VALUES ($1,$2,$3,$4,$5)", refund.ID, f.MIME, len(f.Content), f.Digest[:], f.Content); err != nil {
+			return Refund{}, false, err
+		}
 	}
 	if _, err := tx.Exec(ctx, "INSERT INTO outflows (refund_id, member_id, amount, confirmed_at) VALUES ($1, $2, $3, $4)", refund.ID, refund.MemberID, refund.Amount, confirmedAt); err != nil {
 		return Refund{}, false, err
@@ -189,6 +208,9 @@ func creditStatement(ctx context.Context, tx pgx.Tx, memberID string, at time.Ti
 		return dues.Statement{}, err
 	}
 	membership, err := dues.Known(changes, at)
+	if errors.Is(err, dues.ErrHistoryUnavailable) {
+		return dues.Statement{}, nil
+	}
 	if err != nil {
 		return dues.Statement{}, fmt.Errorf("member %s lifecycle: %w", memberID, err)
 	}
@@ -200,6 +222,21 @@ func creditStatement(ctx context.Context, tx pgx.Tx, memberID string, at time.Ti
 		return dues.Statement{}, err
 	}
 	if in.Refunds, err = loadRefunds(ctx, tx, memberID); err != nil {
+		return dues.Statement{}, err
+	}
+	rows, err := tx.Query(ctx, "SELECT approved_amount, credit_amount, reviewed_at FROM withdrawals WHERE member_id = $1 AND status = 'approved'", memberID)
+	if err != nil {
+		return dues.Statement{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var w dues.Withdrawal
+		if err := rows.Scan(&w.Amount, &w.CreditAmount, &w.ConfirmedAt); err != nil {
+			return dues.Statement{}, err
+		}
+		in.Withdrawals = append(in.Withdrawals, w)
+	}
+	if err := rows.Err(); err != nil {
 		return dues.Statement{}, err
 	}
 	return dues.Calculate(in, dues.PeriodOf(at), at)

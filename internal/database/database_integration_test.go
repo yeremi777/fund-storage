@@ -182,3 +182,16 @@ func TestAuthSchema(t *testing.T) {
 		t.Fatal("short IP hash was accepted")
 	}
 }
+
+func TestWithdrawalMigrationRoundTrip(t *testing.T) {
+	pool, db := dbtest.Migrated(t)
+	dir := dbtest.MigrationsDir()
+	for _, action := range []string{"down", "down", "up"} {
+		if out, err := dbtest.Goose(t, dir, db, action); err != nil {
+			t.Fatalf("%s: %s: %v", action, out, err)
+		}
+	}
+	if err := check(t, context.Background(), pool, dir); err != nil {
+		t.Fatal(err)
+	}
+}

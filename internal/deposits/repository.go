@@ -121,7 +121,7 @@ func (r Repository) Approve(ctx context.Context, id, reviewerID string, a Approv
 			}
 		}
 		d, err := scanDeposit(tx.QueryRow(ctx, `UPDATE deposits d SET status = 'verified', confirmed_payment_date = $2, reviewer_id = $3, reviewed_at = clock_timestamp(),
-			proof_status = CASE WHEN $4 THEN 'attached' ELSE d.proof_status END WHERE d.id = $1 RETURNING `+depositColumns, id, a.PaymentDate, reviewerID, a.Proof != nil))
+			verification_note = $5, proof_status = CASE WHEN $4 OR d.proof_status = 'attached' THEN 'attached' ELSE 'manual' END WHERE d.id = $1 RETURNING `+depositColumns, id, a.PaymentDate, reviewerID, a.Proof != nil, a.VerificationNote))
 		if err != nil {
 			return Deposit{}, err
 		}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yeremi777/fund-storage/internal/auth"
@@ -19,6 +20,8 @@ import (
 var proofExtensions = map[string]string{"image/jpeg": "jpg", "image/png": "png", "application/pdf": "pdf"}
 
 type Store interface {
+	evidenceStore
+	withdrawalStore
 	CreateExpense(ctx context.Context, actorID, key string, in ExpenseInput) (expense Expense, created bool, err error)
 	CreateRefund(ctx context.Context, actorID, key string, in RefundInput) (refund Refund, created bool, err error)
 	ExpenseProof(ctx context.Context, id string) (proof.File, error)
@@ -38,6 +41,8 @@ func NewHandler(store Store, require, requireAdmin guard) Handler {
 }
 
 func (h Handler) Register(mux httpx.Mux) {
+	h.registerEvidence(mux, h.store)
+	h.registerWithdrawals(mux, h.store)
 	mux.HandleFunc("POST /api/v1/admin/expenses", h.requireAdmin(h.createExpense))
 	mux.HandleFunc("GET /api/v1/expenses/{id}/proof", h.require(h.downloadProof))
 	mux.HandleFunc("POST /api/v1/admin/refunds", h.requireAdmin(h.createRefund))
@@ -93,11 +98,44 @@ func (h Handler) createRefund(w http.ResponseWriter, r *http.Request, admin auth
 		invalidRequest(w, "Idempotency-Key must be a UUID.")
 		return
 	}
-	req, ok := httpx.DecodeJSON[refundRequest](w, r)
-	if !ok {
-		return
+	var input RefundInput
+	var err error
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		form, ok := httpx.DecodeMultipart(w, r)
+		if !ok {
+			return
+		}
+		if requestError(w, formdata.OnlyFields(form, "member_id", "amount", "refund_date", "verification_note")) {
+			return
+		}
+		member, err := formdata.Field(form, "member_id")
+		if requestError(w, err) {
+			return
+		}
+		amount, err := formdata.Field(form, "amount")
+		if requestError(w, err) {
+			return
+		}
+		date, err := formdata.Field(form, "refund_date")
+		if requestError(w, err) {
+			return
+		}
+		note, err := formdata.VerificationNote(form)
+		if requestError(w, err) {
+			return
+		}
+		input, err = parseRefund(refundRequest{MemberID: &member, Amount: json.RawMessage(amount), RefundDate: &date, VerificationNote: note})
+		if requestError(w, err) {
+			return
+		}
+		input.Proof, err = formdata.ReadProof(form)
+	} else {
+		req, ok := httpx.DecodeJSON[refundRequest](w, r)
+		if !ok {
+			return
+		}
+		input, err = parseRefund(req)
 	}
-	input, err := parseRefund(req)
 	if err == nil {
 		err = checkDate(input.Date, h.now())
 	}
@@ -152,6 +190,9 @@ func requestError(w http.ResponseWriter, err error) bool {
 		message string
 	}{
 		{proof.ErrTooLarge, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Proof exceeds 4 MiB."},
+		{ErrPendingWithdrawal, http.StatusConflict, "PENDING_WITHDRAWAL", "A withdrawal is already pending."},
+		{ErrReviewedWithdrawal, http.StatusConflict, "ALREADY_REVIEWED", "Withdrawal is already reviewed."},
+		{ErrPersonalBalance, http.StatusConflict, "INSUFFICIENT_PERSONAL_BALANCE", "Amount exceeds Personal Balance."},
 		{ErrNotFound, http.StatusNotFound, "NOT_FOUND", "Member was not found."},
 		{ErrNotApproved, http.StatusConflict, "NOT_APPROVED", "Registration is not approved."},
 		{ErrCreditUnavailable, http.StatusConflict, "CREDIT_UNAVAILABLE", "Credit is unavailable until every Dues rate is known."},

@@ -99,7 +99,8 @@ func (f fixture) count(t *testing.T, query string, args ...any) int {
 func approval(t *testing.T, proofFile *proof.File) Approval {
 	t.Helper()
 	local := time.Now().In(jakarta)
-	return Approval{PaymentDate: time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC), Proof: proofFile}
+	note := "Received and checked."
+	return Approval{VerificationNote: &note, PaymentDate: time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC), Proof: proofFile}
 }
 
 func fields(overrides map[string]string) map[string]string {
@@ -279,8 +280,10 @@ func TestMissingProofIsAttachedAtApprovalAndRollsBackWithIt(t *testing.T) {
 	f := newFixture(t)
 	awaiting := f.submission(t, fields(map[string]string{"method": "e_wallet", "proof_sent_directly": "true"}))
 	d, _, _ := f.submit(f.members[0], f.key(1), awaiting)
-	if _, err := f.repo.Approve(f.ctx, d.ID, f.admin, approval(t, nil)); err == nil {
-		t.Fatal("an electronic deposit without a file was verified")
+	missing := approval(t, nil)
+	missing.VerificationNote = nil
+	if _, err := f.repo.Approve(f.ctx, d.ID, f.admin, missing); err == nil {
+		t.Fatal("an electronic deposit without evidence was verified")
 	}
 	file, err := proof.Read(bytes.NewReader(samplePNG(t)), "image/png")
 	if err != nil {
